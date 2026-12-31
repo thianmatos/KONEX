@@ -135,6 +135,11 @@ public class MainActivity extends Activity {
     boolean chatNearBottom = true, chatComposerFocused; int chatScrollY, chatLastMsgCount, chatScrollGeneration;
     boolean chatKeyboardOpen, chatRefreshDeferred; int chatImeBottom; View chatOuterView;
     boolean restoreComposerKeyboard; String restoreComposerContactId;
+    // Última configuração que muda o layout de verdade. Abrir/fechar o
+    // teclado no tablet (Android 10) dispara onConfigurationChanged por
+    // screenSize, mas orientação/colunas não mudam: reconstruir por isso
+    // era a "página recarregando" que derrubava o teclado.
+    int lastConfigOrientation = -1, lastConfigDensity; boolean lastConfigWide; float lastConfigFontScale;
     JSONObject replyTarget; String replyContactId, chatDividerMsgId; int chatDividerCount;
     Camera qrCamera; TextureView qrPreview; TextView qrStatus; volatile boolean qrScanning, qrDecoding; long qrLastInvalidAt;
     static class Conn { Socket socket; BufferedWriter out; byte[] secret; String id; }
@@ -186,6 +191,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        rememberLayoutConfig(getResources().getConfiguration());
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         prefs = getSharedPreferences("papo", MODE_PRIVATE);
         loadIdentity();
@@ -1926,7 +1932,28 @@ public class MainActivity extends Activity {
     // guardamos se estava no fim pra manter a última mensagem ancorada
     // acima do composer (sem pulo nem botão de descer sobre o balão).
     void applyWindowInsets(final View root) {
-        if (Build.VERSION.SDK_INT < 30) return;
+        if (Build.VERSION.SDK_INT < 30) {
+            // Android 10 (tablet AJ-C58) não tem insets de IME: sem isto
+            // chatKeyboardOpen nunca virava true lá e a guarda contra
+            // reconstruir com o teclado aberto dependia só do foco.
+            // Mede a parte da janela escondida atrás do teclado.
+            root.getViewTreeObserver().addOnGlobalLayoutListener(
+                new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                public void onGlobalLayout() {
+                    if (!root.isAttachedToWindow()) return;
+                    android.graphics.Rect visible = new android.graphics.Rect();
+                    root.getWindowVisibleDisplayFrame(visible);
+                    int decorHeight = getWindow().getDecorView().getHeight();
+                    boolean open = decorHeight > 0
+                        && decorHeight - visible.height() > Math.max(dp(120), decorHeight / 6);
+                    if (open == chatKeyboardOpen) return;
+                    chatKeyboardOpen = open;
+                    if (!open && chatRefreshDeferred) {
+                        chatRefreshDeferred = false; refresh();
+                    }
+                }});
+            return;
+        }
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
@@ -2288,8 +2315,27 @@ public class MainActivity extends Activity {
         int w = windowWidthPx();
         return wideLandscape() ? Math.max(dp(320), w - dp(381)) : Math.min(w, dp(820));
     }
+    void rememberLayoutConfig(android.content.res.Configuration cfg) {
+        lastConfigOrientation = cfg.orientation;
+        lastConfigWide = cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            && cfg.screenWidthDp >= 840;
+        lastConfigFontScale = cfg.fontScale;
+        lastConfigDensity = cfg.densityDpi;
+    }
     @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // Teclado abrindo/fechando muda screenSize no tablet, mas não
+        // muda orientação, colunas, fonte nem densidade: não é rotação
+        // e não pode reconstruir a página (era isso que fazia a tela
+        // "recarregar" e o teclado sair). Só layout de verdade reconstrói.
+        boolean wideNow = newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            && newConfig.screenWidthDp >= 840;
+        boolean layoutSame = lastConfigOrientation == newConfig.orientation
+            && lastConfigWide == wideNow
+            && lastConfigFontScale == newConfig.fontScale
+            && lastConfigDensity == newConfig.densityDpi;
+        rememberLayoutConfig(newConfig);
+        if (layoutSame) return;
         if ("splash".equals(screen) || "scan".equals(screen)) return;
         if ("onboarding".equals(screen)) { showOnboarding(); return; }
         // Espera a janela terminar de girar/redimensionar e reconstrói uma
@@ -3144,6 +3190,15 @@ public class MainActivity extends Activity {
     void showChat(final JSONObject c, boolean scrollEnd) {
         final String cid = c.optString("id");
         boolean freshOpen = !cid.equals(openChatId) || !"chat".equals(screen);
+        // Reconstruir a MESMA conversa (mensagem nova chegando, tique,
+        // rotação) troca o campo de mensagem: sem guardar foco/teclado/
+        // cursor aqui, o setContentView derrubava o IME no tablet e a
+        // pessoa tinha que tocar no campo de novo a cada recarregamento.
+        final boolean composerWasFocused = !freshOpen && !stickerPanelOpen && !recording
+            && (chatComposerFocused || chatKeyboardOpen
+                || (composerFieldRef != null && composerFieldRef.hasFocus()));
+        final int composerSelStart = composerFieldRef == null ? -1 : composerFieldRef.getSelectionStart();
+        final int composerSelEnd = composerFieldRef == null ? -1 : composerFieldRef.getSelectionEnd();
         screen = "chat"; openChatId = cid; statusView = null;
         if (replyTarget != null && !cid.equals(replyContactId)) { replyTarget = null; replyContactId = null; }
         JSONArray ms = messages(cid);
@@ -3909,6 +3964,10 @@ public class MainActivity extends Activity {
         if (stickerPanelOpen) root.addView(stickerPanel(c));
         field.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             public void onFocusChange(View v, boolean hasFocus) {
+                // O campo antigo perde o foco ao ser desanexado na
+                // reconstrução e apagava a marca antes da restauração:
+                // só o campo atual manda no estado.
+                if (v != composerFieldRef) return;
                 chatComposerFocused = hasFocus;
                 if (!hasFocus && chatRefreshDeferred && !chatKeyboardOpen) {
                     chatRefreshDeferred = false; refresh();
@@ -3916,20 +3975,24 @@ public class MainActivity extends Activity {
             } });
 
         setContentView(outer);
-        boolean restoreKeyboardNow = restoreComposerKeyboard && cid.equals(restoreComposerContactId) && !stickerPanelOpen;
+        boolean restoreKeyboardNow = !stickerPanelOpen
+            && ((restoreComposerKeyboard && cid.equals(restoreComposerContactId)) || composerWasFocused);
         restoreComposerKeyboard = false; restoreComposerContactId = null;
         if (restoreKeyboardNow) {
             field.postDelayed(new Runnable() { public void run() {
                 if (!"chat".equals(screen) || composerFieldRef != field) return;
                 chatComposerFocused = true;
-                field.requestFocus(); field.setSelection(field.getText().length());
+                field.requestFocus();
+                int len = field.getText().length();
+                int selStart = composerSelStart < 0 ? len : Math.min(composerSelStart, len);
+                int selEnd = composerSelEnd < 0 ? len : Math.min(composerSelEnd, len);
+                field.setSelection(Math.min(selStart, selEnd), Math.max(selStart, selEnd));
                 android.view.inputmethod.InputMethodManager imm =
                     (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                 if (imm != null) imm.showSoftInput(field,
                     android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
             } }, 90);
-        } else if (chatComposerFocused) field.post(new Runnable() { public void run() {
-            field.requestFocus(); field.setSelection(field.getText().length()); } });
+        }
         if (goEnd) {
             // Abrir a conversa cai direto na mensagem mais recente, como
             // no WhatsApp: repete depois do layout assentar (tablet,
@@ -6988,7 +7051,7 @@ public class MainActivity extends Activity {
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
             "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com retry curto e carimbada nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) só pelos 2 brokers mais rápidos pela latência medida pra não congestionar o relay público, recebimento com prioridade pra pacote pequeno, hello de rotina 4min com foto até o contato confirmar que tem (profile-ack; quem não tem pede o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa sem guardar; relay primeiro, direto oportunista" : "desligado nas configurações; só direto e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
-            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, tiques honestos atualizados no lugar mesmo com teclado aberto (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar, menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
+            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, tiques honestos atualizados no lugar mesmo com teclado aberto (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
