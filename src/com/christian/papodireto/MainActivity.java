@@ -151,6 +151,7 @@ public class MainActivity extends Activity {
     // Hash da foto já mandada no hello de cada contato: hello de rotina
     // não carrega a foto de novo, só quando ela muda.
     final Map<String, String> relayHelloPhotoHash = new ConcurrentHashMap<String, String>();
+    final Map<String, Long> relayHelloPhotoSentAt = new ConcurrentHashMap<String, Long>();
     final Map<String, Long> lastDirectAttempt = new ConcurrentHashMap<String, Long>();
     final Set<String> flushing = ConcurrentHashMap.newKeySet();
     final Set<String> flushingMedia = ConcurrentHashMap.newKeySet();
@@ -415,6 +416,13 @@ public class MainActivity extends Activity {
             if (senderAt > 0 && senderAt <= storedAt) return false;
             if (senderAt <= 0 && storedAt > 0) return false;
         }
+        // Pacote qualquer carimba presença: gravar o JSON inteiro de
+        // contatos a cada mensagem/ack/digitando pesava no caminho de
+        // recebimento. Mesmo estado e sessão há menos de 10s: não grava
+        // de novo (a expiração de 45s continua valendo).
+        if (foreground == c.optBoolean("presenceForeground")
+                && (session == null ? "" : session).equals(storedSession)
+                && System.currentTimeMillis() - c.optLong("presenceSeenAt") < 10000) return true;
         try {
             JSONArray a = contacts();
             for (int i = 0; i < a.length(); i++) {
@@ -492,6 +500,11 @@ public class MainActivity extends Activity {
     }
     boolean hasProfileName() { return !profileName().isEmpty(); }
     String profilePhoto() { return prefs.getString("photo", ""); }
+    static String photoHashOf(String photo) {
+        if (photo == null || photo.isEmpty()) return "";
+        return String.valueOf(photo.hashCode()) + ":" + photo.length();
+    }
+    String myPhotoHash() { return sharePhotoOn() ? photoHashOf(profilePhoto()) : ""; }
     String localIp() {
         try { Enumeration<NetworkInterface> e = NetworkInterface.getNetworkInterfaces();
             while (e.hasMoreElements()) { NetworkInterface n = e.nextElement(); if (!n.isUp() || n.isLoopback()) continue;
@@ -640,6 +653,14 @@ public class MainActivity extends Activity {
     void vibrateRecordCancel() { if (gestureVibrateOn()) vibratePattern(new long[]{0, 55}); }
     boolean typingShareOn() { return prefs.getBoolean("typingShare", true); }
     boolean sharePhotoOn() { return prefs.getBoolean("sharePhoto", true); }
+    void setContactFields(String id, Object... kv) {
+        try { JSONArray a = contacts();
+            for (int i = 0; i < a.length(); i++) { JSONObject c = a.optJSONObject(i);
+                if (c != null && id.equals(c.optString("id")))
+                    for (int j = 0; j + 1 < kv.length; j += 2) c.put(String.valueOf(kv[j]), kv[j + 1]); }
+            saveContacts(a);
+        } catch (Exception ignored) {}
+    }
     void setContactField(String id, String key, Object value) {
         try { JSONArray a = contacts();
             for (int i = 0; i < a.length(); i++) { JSONObject c = a.optJSONObject(i); if (c != null && id.equals(c.optString("id"))) c.put(key, value); }
@@ -664,6 +685,16 @@ public class MainActivity extends Activity {
                 if (o != null && "ack".equals(o.optString("kind"))
                         && op.optString("id").equals(o.optString("id"))) {
                     try { op.put("opId", o.optString("opId")); } catch (Exception ignored) {}
+                    return;
+                } }
+        }
+        // perfil (foto) pendente: um só, o mais novo substitui o velho
+        // em vez de acumular cópias grandes da foto na fila
+        if ("profile".equals(op.optString("kind"))) {
+            for (int i = 0; i < a.length(); i++) { JSONObject o = a.optJSONObject(i);
+                if (o != null && "profile".equals(o.optString("kind"))) {
+                    try { op.put("opId", o.optString("opId")); a.put(i, op); saveOps(contactId, a); }
+                    catch (Exception ignored) {}
                     return;
                 } }
         }
@@ -816,6 +847,7 @@ public class MainActivity extends Activity {
     JSONObject hello() throws Exception {
         JSONObject o = new JSONObject(); o.put("type", "hello"); o.put("name", profileName()); o.put("pub", myPub);
         o.put("ip", localIp()); o.put("port", PORT); o.put("photo", sharePhotoOn() ? profilePhoto() : "");
+        o.put("photoHash", myPhotoHash());
         o.put("chat2", true); o.put("voice", true); o.put("sticker", true); o.put("media", true); o.put("relay", relayOn());
         stampPresence(o, false);
         o.put("appVersion", version()); return o;
@@ -844,15 +876,17 @@ public class MainActivity extends Activity {
             JSONObject known = contact(id);
             if (known != null && known.optBoolean("blocked")) throw new IOException("contato bloqueado");
             JSONObject c = upsertContact(pub, h.optString("name"), socket.getInetAddress().getHostAddress(), h.optInt("port", PORT), h.optString("photo"));
-            setContactField(id, "chat2", h.optBoolean("chat2"));
-            setContactField(id, "voice", h.optBoolean("voice")); setContactField(id, "sticker", h.optBoolean("sticker"));
-            setContactField(id, "media", h.optBoolean("media"));
-            setContactField(id, "relay", h.optBoolean("relay"));
-            setContactField(id, "photo", h.optString("photo")); setContactField(id, "lastDirect", System.currentTimeMillis());
+            setContactFields(id, "chat2", h.optBoolean("chat2"), "voice", h.optBoolean("voice"),
+                    "sticker", h.optBoolean("sticker"), "media", h.optBoolean("media"),
+                    "relay", h.optBoolean("relay"), "photo", h.optString("photo"),
+                    "lastDirect", System.currentTimeMillis());
             applyPresence(id, h.optBoolean("foreground", false), h.optLong("presenceAt"),
                     h.optLong("presenceSeq"), h.optString("presenceSession"));
             c = contact(id);
             conn.id = id; conn.secret = secretFor(pub); conns.put(id, conn);
+            if (h.has("photoHash")) { try { JSONObject pa = new JSONObject();
+                pa.put("kind", "profile-ack"); pa.put("photoHash", h.optString("photoHash"));
+                sendEncrypted(conn, pa); } catch (Exception ignored) {} }
             rebuildRelayTopics(); sendRelayHello(id, true);
             socket.setSoTimeout(0); setStatus("Conectado direto com " + contactName(c)); refresh();
             sendPresenceTo(id, true); flushQueue(id);
@@ -980,23 +1014,56 @@ public class MainActivity extends Activity {
     }
     else if ("relay-hello".equals(m.optString("kind"))) {
         upsertContact(pub, m.optString("name"), m.optString("ip"), m.optInt("port", PORT), null);
-        setContactField(id, "chat2", m.optBoolean("chat2"));
-        setContactField(id, "voice", m.optBoolean("voice")); setContactField(id, "sticker", m.optBoolean("sticker"));
-        setContactField(id, "media", m.optBoolean("media")); setContactField(id, "relay", true);
-        // Hello de rotina não carrega foto (só quando muda): ausência do
-        // campo mantém a foto salva; campo presente vazio é remoção.
-        if (m.has("photo")) setContactField(id, "photo", m.optString("photo"));
+        // Hello de rotina não carrega foto (só até o outro confirmar):
+        // ausência do campo mantém a foto salva; campo presente vazio é
+        // remoção. Uma gravação só, não seis.
+        if (m.has("photo")) setContactFields(id, "chat2", m.optBoolean("chat2"),
+                "voice", m.optBoolean("voice"), "sticker", m.optBoolean("sticker"),
+                "media", m.optBoolean("media"), "relay", true,
+                "photo", m.optString("photo"), "lastRelay", System.currentTimeMillis());
+        else setContactFields(id, "chat2", m.optBoolean("chat2"),
+                "voice", m.optBoolean("voice"), "sticker", m.optBoolean("sticker"),
+                "media", m.optBoolean("media"), "relay", true,
+                "lastRelay", System.currentTimeMillis());
         applyPresence(id, m.optBoolean("foreground", false), m.optLong("presenceAt"),
                 m.optLong("presenceSeq"), m.optString("presenceSession"));
-        setContactField(id, "lastRelay", System.currentTimeMillis());
+        // Foto: confirma a que já tenho; se o hello anuncia uma foto que
+        // não tenho (contato novo, hello com foto perdido), pede o perfil.
+        // Antes o remetente marcava "já mandei" antes de publicar: se
+        // aquele hello se perdia, a foto nunca mais ia pro contato novo.
+        if (m.has("photoHash")) {
+            String want = m.optString("photoHash");
+            JSONObject me = contact(id);
+            String have = photoHashOf(me == null ? "" : me.optString("photo"));
+            try {
+                if (want.equals(have)) { JSONObject pa = new JSONObject();
+                    pa.put("kind", "profile-ack"); pa.put("photoHash", want); sender.send(pa); }
+                else { JSONObject pr = new JSONObject();
+                    pr.put("kind", "profile-request"); sender.send(pr); }
+            } catch (Exception ignored) {}
+        }
         refreshPresenceUi(); refresh();
         sendRelayHello(id, false);
         flushQueue(id);
+    } else if ("profile-request".equals(m.optString("kind"))) {
+        // A pessoa não tem minha foto atual: manda o perfil como op
+        // persistente (reenvia até o op-ack), não um envio único.
+        try { JSONObject p = new JSONObject(); p.put("kind", "profile");
+            p.put("name", profileName()); p.put("photo", sharePhotoOn() ? profilePhoto() : "");
+            p.put("photoHash", myPhotoHash()); sendControl(id, p); } catch (Exception ignored) {}
+    } else if ("profile-ack".equals(m.optString("kind"))) {
+        // Só agora a foto conta como entregue pra este contato; até aqui
+        // o hello continua carregando a foto (com freio de tempo).
+        setContactField(id, "myPhotoHashConfirmed", m.optString("photoHash"));
     } else if ("op-ack".equals(m.optString("kind"))) {
         removeOp(id, m.optString("opId"));
     }
     else if ("profile".equals(m.optString("kind"))) { upsertContact(pub, m.optString("name"), "", 0, null);
-        setContactField(id, "photo", m.optString("photo")); refresh(); }
+        setContactField(id, "photo", m.optString("photo"));
+        try { JSONObject pa = new JSONObject(); pa.put("kind", "profile-ack");
+            pa.put("photoHash", m.has("photoHash") ? m.optString("photoHash")
+                    : photoHashOf(m.optString("photo"))); sender.send(pa); } catch (Exception ignored) {}
+        refresh(); }
     }
     void connect(final JSONObject c) {
         if (c == null) return;
@@ -1095,7 +1162,7 @@ public class MainActivity extends Activity {
             if (mediaLane) continue;
             if (m.optBoolean("mine") && !m.optBoolean("deleted") && ("na fila".equals(st) || "enviada".equals(st))) {
                 long attempt = m.optLong("lastAttempt");
-                if (!force && attempt > 0 && now - attempt < 1200) continue;
+                if (!force && attempt > 0 && now - attempt < 10000) continue;
                 try { JSONObject pkt = new JSONObject(); pkt.put("kind", "msg"); pkt.put("id", m.optString("id")); pkt.put("ts", m.optLong("ts")); pkt.put("text", m.optString("text"));
                     if (m.optBoolean("forwarded")) pkt.put("forwarded", true);
                     if (!m.optString("replyId").isEmpty()) { pkt.put("replyId", m.optString("replyId"));
@@ -1129,7 +1196,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < pending.length(); i++) { JSONObject op = pending.optJSONObject(i); if (op == null) continue;
                 String opId = op.optString("opId");
                 Long last = lastOpAttempt.get(opId);
-                if (!force && last != null && now - last < 2000) continue;
+                if (!force && last != null && now - last < 10000) continue;
                 lastOpAttempt.put(opId, now);
                 try { sender.send(op); } catch (Exception ignored) {} }
         }
@@ -1210,7 +1277,7 @@ public class MainActivity extends Activity {
             while (running && relayOn() && generation == relayGeneration) {
                 try { Thread.sleep(30000); } catch (InterruptedException e) { return; }
                 if (!running || !relayOn() || generation != relayGeneration) return;
-                if (relayConnectedCount() > 0) { sendRelayHellos(); flushAllQueues(true); }
+                if (relayConnectedCount() > 0) { sendRelayHellos(); flushAllQueues(false); }
             }
         }});
     }
@@ -1286,10 +1353,21 @@ public class MainActivity extends Activity {
             try {
                 JSONObject h = hello();
                 h.put("kind", "relay-hello");
-                String photo = h.optString("photo");
-                String hash = photo.isEmpty() ? "" : String.valueOf(photo.hashCode()) + ":" + photo.length();
-                if (hash.equals(relayHelloPhotoHash.get(contactId))) h.remove("photo");
-                else relayHelloPhotoHash.put(contactId, hash);
+                // Foto vai no hello até ESTE contato confirmar que tem
+                // (profile-ack). Antes o hash era marcado como enviado
+                // antes de publicar: hello perdido = foto nunca chegava
+                // no contato novo. Freio de 45s pra foto grande não
+                // disputar com mensagem a cada hello forçado.
+                String hash = h.optString("photoHash");
+                JSONObject cc = contact(contactId);
+                boolean confirmed = hash.equals(cc == null ? "" : cc.optString("myPhotoHashConfirmed"));
+                Long photoAt = relayHelloPhotoSentAt.get(contactId);
+                boolean throttled = photoAt != null
+                        && System.currentTimeMillis() - photoAt < 45000
+                        && hash.equals(relayHelloPhotoHash.get(contactId));
+                if (confirmed || throttled) h.remove("photo");
+                else { relayHelloPhotoHash.put(contactId, hash);
+                    relayHelloPhotoSentAt.put(contactId, System.currentTimeMillis()); }
                 relayPublish(contactId, h, true);
             } catch (Exception ignored) {}
         }});
@@ -1340,12 +1418,15 @@ public class MainActivity extends Activity {
                     return la < lb ? -1 : la > lb ? 1 : 0;
                 }
             });
-            // Presença e digitando são frequentes e descartáveis: vão
-            // só pelos 2 mais rápidos, sem inundar os 4 brokers nem a
-            // fila de recebimento do outro aparelho. Mensagem, ack e
-            // visualizado continuam por todos, em paralelo.
-            if ((("presence".equals(kind) && !plain.optBoolean("presenceUrgent"))
-                    || "typing".equals(kind)) && targets.size() > 2)
+            // Pacote pequeno vai só pelos 2 brokers mais rápidos.
+            // Antes tudo (mensagem, entregue, visualizado e as
+            // confirmações deles) saía quadruplicado nos 4 relays: uma
+            // mensagem virava ~20 pacotes, o relay público começava a
+            // atrasar/limitar e o atraso piorava com o tempo de conversa.
+            // Dois caminhos independentes mantêm a redundância; o
+            // reenvio por falta de ack cobre o caminho que morrer.
+            // Mídia continua no broker preferido (um só).
+            if (targets.size() > 2)
                 targets = new ArrayList<Relay.Client>(targets.subList(0, 2));
         }
         final boolean waitAck = mediaChunk;
@@ -1407,9 +1488,8 @@ public class MainActivity extends Activity {
             // alterna) custava parse+escrita do JSON inteiro no caminho
             // da mensagem. Atualiza no máximo a cada 30s.
             if (System.currentTimeMillis() - c.optLong("lastRelay") > 30000 || !c.optBoolean("relay")) {
-                setContactField(contactId, "lastRelay", System.currentTimeMillis());
-                setContactField(contactId, "relayBroker", brokerLabel);
-                setContactField(contactId, "relay", true);
+                setContactFields(contactId, "lastRelay", System.currentTimeMillis(),
+                        "relayBroker", brokerLabel, "relay", true);
             }
             handlePlain(contactId, contact(contactId), c.optString("pub"), m, relaySender(contactId), true);
         } catch (Exception ignored) {}
@@ -1436,12 +1516,12 @@ public class MainActivity extends Activity {
         refresh();
     }
     // Se o primeiro envio/ack se perder num relay morto, não espera o
-    // ciclo de 30s: reenvia a pendência em 1,2s e 3,5s. Quem recebe
+    // ciclo de 30s: reenvia a pendência em 1,5s e 6s. Quem recebe
     // descarta duplicata pelo id e reafirma o ack, então o estado sai
     // de "na fila" mesmo quando a mensagem já tinha caído lá.
     void scheduleQueueRetries(final String contactId) {
         pool.execute(new Runnable() { public void run() {
-            long[] delays = {1200, 2300};
+            long[] delays = {1500, 4500};
             for (long d : delays) {
                 try { Thread.sleep(d); } catch (InterruptedException e) { return; }
                 if (!hasPending(contactId)) return;
@@ -6374,7 +6454,7 @@ public class MainActivity extends Activity {
     }
     void broadcastProfile() {
         pool.execute(new Runnable() { public void run() {
-            for (Conn conn : conns.values()) try { JSONObject p = new JSONObject(); p.put("kind", "profile"); p.put("name", profileName()); p.put("photo", sharePhotoOn() ? profilePhoto() : ""); sendEncrypted(conn, p); } catch (Exception ignored) {}
+            for (Conn conn : conns.values()) try { JSONObject p = new JSONObject(); p.put("kind", "profile"); p.put("name", profileName()); p.put("photo", sharePhotoOn() ? profilePhoto() : ""); p.put("photoHash", myPhotoHash()); sendEncrypted(conn, p); } catch (Exception ignored) {}
             JSONArray all = contacts();
             for (int i = 0; i < all.length(); i++) { JSONObject c = all.optJSONObject(i);
                 if (c != null && !c.optBoolean("blocked")) sendRelayHello(c.optString("id"), true); }
@@ -6880,10 +6960,33 @@ public class MainActivity extends Activity {
         UpdateInstaller.install(this, f);
     }
 
+    String relayLatencies() {
+        StringBuilder sb = new StringBuilder();
+        for (Relay.Broker b : Relay.BROKERS) {
+            Relay.Client cl = relayClients.get(b.label);
+            if (sb.length() > 0) sb.append(" ");
+            sb.append(b.label).append("=");
+            if (cl == null || !cl.connected) sb.append("desconectado");
+            else sb.append(cl.latencyMs < 0 ? "sem-medida" : cl.latencyMs + "ms");
+        }
+        return sb.toString();
+    }
+    int pendingCount() {
+        int n = 0; JSONArray all = contacts();
+        for (int i = 0; i < all.length(); i++) { JSONObject c = all.optJSONObject(i);
+            if (c == null) continue; String id = c.optString("id");
+            n += ops(id).length();
+            JSONArray a = messages(id);
+            for (int j = 0; j < a.length(); j++) { JSONObject m = a.optJSONObject(j);
+                if (m != null && m.optBoolean("mine")
+                        && ("na fila".equals(m.optString("status"))
+                        || "enviada".equals(m.optString("status")))) n++; } }
+        return n;
+    }
     String diagnostic() {
         return "KONEX " + version() + "\naba=" + tab + "\nidentidade=" + prettyId(myId) + "\ndireto=" + localIp() + ":" + PORT +
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
-            "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) por todos os brokers com retry curto e carimbada nas mensagens, presença de rotina/digitando pelos 2 brokers mais rápidos pela latência medida, recebimento com prioridade pra pacote pequeno, hello de rotina 4min sem foto repetida, tópico com hash da chave do par, pacote cifrado, sessão limpa sem guardar; relay primeiro, direto oportunista" : "desligado nas configurações; só direto e fila local") +
+            "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com retry curto e carimbada nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) só pelos 2 brokers mais rápidos pela latência medida pra não congestionar o relay público, recebimento com prioridade pra pacote pequeno, hello de rotina 4min com foto até o contato confirmar que tem (profile-ack; quem não tem pede o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa sem guardar; relay primeiro, direto oportunista" : "desligado nas configurações; só direto e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
             "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, tiques honestos atualizados no lugar mesmo com teclado aberto (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar, menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +

@@ -239,16 +239,30 @@ final class Relay {
                 if (!connected) return;
                 long now = System.currentTimeMillis();
                 // Conexão meio-aberta (NAT derrubou sem avisar): sem ler
-                // nada há 35s, ou com PUBACK pendente há mais de 5s, o
-                // caminho está morto — fecha pra reconectar já, em vez
-                // de publicar no vazio e a mensagem esperar o ciclo.
+                // nada há 35s (nem PINGRESP), o caminho está morto —
+                // fecha pra reconectar já. PUBACK demorado sozinho NÃO
+                // mata mais a conexão: relay público atrasa a confirmação
+                // sob carga, e derrubar/reconectar todos os brokers por
+                // isso criava o atraso que piorava durante a conversa.
+                // Só conta como morto se também não lê nada há 15s.
                 boolean ackStuck = false;
-                for (Long sentAt : ackSentAt.values()) if (now - sentAt > 5000) { ackStuck = true; break; }
-                if (now - lastRead > 35000 || ackStuck) { closeSocket(); return; }
-                if (now - lastWrite > 8000) {
+                for (Long sentAt : ackSentAt.values()) if (now - sentAt > 20000) { ackStuck = true; break; }
+                if (now - lastRead > 35000 || (ackStuck && now - lastRead > 15000)) { closeSocket(); return; }
+                // Escrita travada no socket (buffer cheio/caminho morto)
+                // segura o sendPacket sincronizado e até o ping: fecha
+                // por fora pra destravar quem está escrevendo.
+                if (now - lastWrite > 25000) { closeSocket(); return; }
+                // Ping só na janela de 8-12s sem escrever: se uma escrita
+                // travou segurando o cadeado, tentar ping depois só
+                // prenderia esta thread também; o fechamento aos 25s
+                // acima destrava todo mundo.
+                long writeAge = now - lastWrite;
+                if (writeAge > 8000 && writeAge < 12000) {
                     try { sendPacket(0xC0, new byte[0]); }
                     catch (IOException e) { closeSocket(); return; }
                 }
+                // PUBACK que nunca veio não acumula pra sempre no mapa.
+                ackSentAt.values().removeIf(sentAt -> now - sentAt > 60000);
             }
         }
 
