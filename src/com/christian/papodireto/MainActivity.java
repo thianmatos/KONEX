@@ -13,6 +13,11 @@ import android.os.*;
 import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextPaint;
+import android.text.style.CharacterStyle;
+import android.text.style.UpdateAppearance;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
@@ -80,6 +85,9 @@ public class MainActivity extends Activity {
     final Map<String,View> messageViews = new HashMap<String,View>();
     final Map<String,TextView> messageMetaViews = new HashMap<String,TextView>();
     final Map<String,TickView> messageTickViews = new HashMap<String,TickView>();
+    // Tiques da prévia na lista de contatos (celular e coluna do
+    // tablet): atualizam no lugar junto com o balão e o cabeçalho.
+    final Map<String,TickView> homeTickViews = new HashMap<String,TickView>();
     // Mensagens/ops vivem num JSON inteiro no prefs: sem trava, envio e
     // ack em threads diferentes leem a mesma foto velha e a última
     // gravação apaga a outra (entregue voltando pra enviada/na fila).
@@ -116,18 +124,24 @@ public class MainActivity extends Activity {
         }
         else if ("chat".equals(screen) && openChatId != null) {
             JSONObject c = contact(openChatId); if (c == null) return;
+            // Mudança só de status (na fila/enviada/entregue/visualizado/
+            // ouvido) NÃO reconstrói a conversa: balão, cabeçalho embaixo
+            // do nome e prévia dos contatos atualizam no lugar, na hora,
+            // com ou sem teclado aberto. Antes o ack reconstruía a tela
+            // inteira (ou esperava o teclado fechar) e o status da
+            // conversa atrasava em relação à lista de contatos.
+            if (chatSignature(c).equals(renderedChatSig)) {
+                updateChatMessageStatuses(openChatId);
+                updatePresenceDots(); return;
+            }
             // Com teclado aberto, reconstruir a conversa por relay-hello,
-            // presença ou tique derruba foco/IME e faz a tela pular.
+            // presença ou reação derruba foco/IME e faz a tela pular.
             // Só mensagem nova (contagem mudou) reconstrói na hora; o
-            // resto atualiza cabeçalho e entra quando o teclado fechar.
+            // resto atualiza status/cabeçalho e entra quando o teclado fechar.
             if ((chatKeyboardOpen || chatComposerFocused) && messages(openChatId).length() == chatLastMsgCount) {
-                // Não reconstruir com teclado aberto, mas o tique NÃO pode
-                // ficar congelado em "na fila" se a mensagem já caiu no
-                // outro aparelho: atualiza hora/status/tique no lugar.
-                chatRefreshDeferred = true; updateChatHeader(openChatId);
+                chatRefreshDeferred = true;
                 updateChatMessageStatuses(openChatId); return;
             }
-            if (chatSignature(c).equals(renderedChatSig)) { updateChatHeader(openChatId); updatePresenceDots(); return; }
             chatRefreshDeferred = false; showChat(c, false);
         }
     }};
@@ -1677,9 +1691,74 @@ public class MainActivity extends Activity {
     // ---------- interface da casa ----------
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     GradientDrawable round(int color, int radius, int stroke) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); if (stroke != 0) d.setStroke(dp(1), stroke); return d; }
-    TextView text(String s, int sp, int color, boolean bold) { TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(color); if (bold) t.setTypeface(Typeface.DEFAULT_BOLD); t.setLineSpacing(0, 1.12f); return t; }
+    // Emojis: aparelho antigo (tablet Android 10) não conhece emoji
+    // novo e mostra o retângulo com risco na diagonal. A fonte Noto
+    // Color Emoji vai incorporada no app e é aplicada só nos trechos
+    // de emoji; o texto comum continua na fonte do sistema.
+    Typeface emojiTypeface; boolean emojiTypefaceTried;
+    Typeface emojiTypeface() {
+        if (!emojiTypefaceTried) {
+            emojiTypefaceTried = true;
+            try { emojiTypeface = Typeface.createFromAsset(getAssets(), "fonts/NotoColorEmoji.ttf"); }
+            catch (Exception ignored) { emojiTypeface = null; }
+        }
+        return emojiTypeface;
+    }
+    static class EmojiSpan extends CharacterStyle implements UpdateAppearance {
+        final Typeface typeface;
+        EmojiSpan(Typeface t) { typeface = t; }
+        public void updateDrawState(TextPaint tp) { tp.setTypeface(typeface); }
+    }
+    boolean isEmojiCodePoint(int cp) {
+        return (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF)
+            || (cp >= 0x2300 && cp <= 0x23FF) || (cp >= 0x2B00 && cp <= 0x2BFF)
+            || cp == 0x203C || cp == 0x2049 || cp == 0x2122 || cp == 0x2139
+            || (cp >= 0x2194 && cp <= 0x2199) || cp == 0x21A9 || cp == 0x21AA
+            || cp == 0x2934 || cp == 0x2935 || cp == 0x3030 || cp == 0x303D
+            || cp == 0x3297 || cp == 0x3299 || cp == 0x00A9 || cp == 0x00AE;
+    }
+    CharSequence emojiText(String s) {
+        if (s == null || s.isEmpty()) return s;
+        Typeface tf = emojiTypeface();
+        if (tf == null) return s;
+        SpannableString out = null;
+        int i = 0, len = s.length();
+        while (i < len) {
+            int cp = s.codePointAt(i);
+            int start = i;
+            boolean keycap = (cp == '#' || cp == '*' || (cp >= '0' && cp <= '9'));
+            if (!isEmojiCodePoint(cp) && !keycap) { i += Character.charCount(cp); continue; }
+            i += Character.charCount(cp);
+            // Sequência completa: seletor de variação, tom de pele,
+            // bandeira (par regional), tecla combinada, tags e ZWJ
+            // ligando o próximo emoji, tudo no mesmo trecho.
+            boolean anyEmoji = isEmojiCodePoint(cp);
+            while (i < len) {
+                int n = s.codePointAt(i);
+                if (n == 0xFE0F || n == 0xFE0E || (n >= 0x1F3FB && n <= 0x1F3FF)
+                        || (n >= 0xE0020 && n <= 0xE007F)) { i += Character.charCount(n); continue; }
+                if (n == 0x20E3) { anyEmoji = true; i += Character.charCount(n); continue; }
+                if (n >= 0x1F1E6 && n <= 0x1F1FF && cp >= 0x1F1E6 && cp <= 0x1F1FF) {
+                    i += Character.charCount(n); continue;
+                }
+                if (n == 0x200D && i + 1 < len) {
+                    int after = s.codePointAt(i + 1);
+                    if (isEmojiCodePoint(after)) {
+                        i += 1 + Character.charCount(after); continue;
+                    }
+                }
+                break;
+            }
+            if (anyEmoji) {
+                if (out == null) out = new SpannableString(s);
+                out.setSpan(new EmojiSpan(tf), start, i, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        return out == null ? s : out;
+    }
+    TextView text(String s, int sp, int color, boolean bold) { TextView t = new TextView(this); t.setText(emojiText(s)); t.setTextSize(sp); t.setTextColor(color); if (bold) t.setTypeface(Typeface.DEFAULT_BOLD); t.setLineSpacing(0, 1.12f); return t; }
     Button button(String s, boolean primary) {
-        Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(15); b.setTextColor(primary ? 0xFF101012 : FG);
+        Button b = new Button(this); b.setText(emojiText(s)); b.setAllCaps(false); b.setTextSize(15); b.setTextColor(primary ? 0xFF101012 : FG);
         b.setBackground(round(primary ? FG : CARD2, 24, primary ? 0 : LINE)); b.setMinHeight(dp(50)); b.setPadding(dp(14), dp(8), dp(14), dp(8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, dp(4), 0, dp(4)); b.setLayoutParams(lp); return b;
     }
@@ -2344,6 +2423,7 @@ public class MainActivity extends Activity {
         uiHandler.postDelayed(configRefreshRunnable, 180);
     }
     View contactsPane(final String selectedId) {
+        homeTickViews.clear();
         LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
         col.setBackgroundColor(BG); col.setPadding(dp(14), dp(12), dp(10), dp(104));
         col.addView(header());
@@ -2400,7 +2480,21 @@ public class MainActivity extends Activity {
             } else if (ms.length() > 0) preview = previewText(ms.optJSONObject(ms.length() - 1));
             TextView lastView = text(preview, 14, previewColor, false);
             lastView.setSingleLine(true); lastView.setEllipsize(TextUtils.TruncateAt.END);
-            info.addView(lastView);
+            LinearLayout previewRow = new LinearLayout(this); previewRow.setOrientation(LinearLayout.HORIZONTAL);
+            previewRow.setGravity(Gravity.CENTER_VERTICAL);
+            if (draft == null && ms.length() > 0) {
+                JSONObject last = ms.optJSONObject(ms.length() - 1);
+                if (last.optBoolean("mine") && !last.optBoolean("deleted")) {
+                    int state = tickState(last);
+                    TickView tick = new TickView(this, state, state == 3 ? BLUE : MUT);
+                    LinearLayout.LayoutParams tickLp = new LinearLayout.LayoutParams(dp(state == 0 ? 14 : 19), dp(14));
+                    tickLp.setMargins(0, 0, dp(5), 0);
+                    previewRow.addView(tick, tickLp);
+                    homeTickViews.put(c.optString("id"), tick);
+                }
+            }
+            previewRow.addView(lastView, new LinearLayout.LayoutParams(0, -2, 1));
+            info.addView(previewRow);
             row.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
             LinearLayout rightCol = new LinearLayout(this); rightCol.setOrientation(LinearLayout.VERTICAL);
             rightCol.setGravity(Gravity.RIGHT);
@@ -2466,19 +2560,45 @@ public class MainActivity extends Activity {
         }
         return sb.toString();
     }
+    // Assinatura estrutural da conversa: tudo que muda o desenho dos
+    // balões, MENOS o status de entrega (na fila/enviada/entregue/
+    // visualizado/ouvido e carimbos), que atualiza no lugar. Sem isso,
+    // cada ack mudava o hash do JSON inteiro e reconstruía a conversa
+    // toda, atrasando o tique em relação à lista de contatos.
+    // Transferência em andamento (enviando/recebendo, progresso) e
+    // cancelada continuam estruturais: mudam anel/botões do balão.
     String chatSignature(JSONObject c) {
         String cid = c.optString("id");
-        return cid + "|" + contactName(c) + "|" + c.optString("photo").hashCode() + "|"
-            + messages(cid).toString().hashCode() + "|" + messages(cid).length() + "|"
-            + stickerPanelOpen + stickerTab + "|" + selectingMessages + selectedMsgIds.size() + "|"
-            + (replyTarget == null ? "" : replyTarget.optString("id")) + "|" + playingId + "|"
-            + chatMineColor(c) + chatTheirsColor(c) + chatBgColor(c)
-            + (chatBgImageFile(c) == null ? 0 : chatBgImageFile(c).lastModified());
+        StringBuilder sb = new StringBuilder();
+        sb.append(cid).append('|').append(contactName(c)).append('|')
+          .append(c.optString("photo").hashCode()).append('|');
+        JSONArray ms = messages(cid);
+        for (int i = 0; i < ms.length(); i++) {
+            JSONObject m = ms.optJSONObject(i); if (m == null) continue;
+            String st = m.optString("status");
+            sb.append(m.optString("id")).append(',').append(m.optBoolean("mine")).append(',')
+              .append(m.optLong("ts")).append(',').append(m.optString("text").hashCode()).append(',')
+              .append(m.optString("type")).append(',').append(m.optBoolean("deleted")).append(',')
+              .append(m.optBoolean("edited")).append(',').append(m.optBoolean("forwarded")).append(',')
+              .append(m.optString("reactionMine")).append(',').append(m.optString("reactionTheirs")).append(',')
+              .append(m.optString("replyId")).append(',').append(m.optString("file")).append(',')
+              .append(m.optString("fileName")).append(',').append(m.optLong("dur")).append(',');
+            if ("enviando".equals(st) || "recebendo".equals(st) || "cancelada".equals(st))
+                sb.append(st).append(m.optInt("progress") / 5);
+            sb.append(';');
+        }
+        sb.append('|').append(ms.length()).append('|')
+          .append(stickerPanelOpen).append(stickerTab).append('|')
+          .append(selectingMessages).append(selectedMsgIds.size()).append('|')
+          .append(replyTarget == null ? "" : replyTarget.optString("id")).append('|').append(playingId).append('|')
+          .append(chatMineColor(c)).append(chatTheirsColor(c)).append(chatBgColor(c))
+          .append(chatBgImageFile(c) == null ? 0 : chatBgImageFile(c).lastModified());
+        return sb.toString();
     }
     void showHome() {
         stopSelecting();
         stopPlayback();
-        screen = "home"; openChatId = null; statusView = null; presenceDots.clear();
+        screen = "home"; openChatId = null; statusView = null; presenceDots.clear(); homeTickViews.clear();
         if (wideLandscape()) {
             LinearLayout panes = new LinearLayout(this); panes.setOrientation(LinearLayout.HORIZONTAL);
             panes.setBackgroundColor(BG); panes.setTag("twopane");
@@ -2547,6 +2667,7 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams tickLp = new LinearLayout.LayoutParams(dp(state == 0 ? 14 : 19), dp(14));
                     tickLp.setMargins(0, 0, dp(5), 0);
                     previewRow.addView(tick, tickLp);
+                    homeTickViews.put(c.optString("id"), tick);
                 }
             }
             String preview = "Toque pra conversar";
@@ -2905,6 +3026,27 @@ public class MainActivity extends Activity {
                 if (lp != null && lp.width != w) { lp.width = w; tick.setLayoutParams(lp); }
             }
         }
+        // Mesmo instante nos três lugares: balão, cabeçalho embaixo do
+        // nome e prévia da lista de contatos.
+        updateHomeTicks();
+        updateChatHeader(contactId);
+    }
+    void updateHomeTicks() {
+        for (Map.Entry<String, TickView> e : homeTickViews.entrySet()) {
+            TickView tick = e.getValue();
+            if (tick == null || !tick.isAttachedToWindow()) continue;
+            JSONArray ms = messages(e.getKey());
+            if (ms.length() == 0) continue;
+            JSONObject last = ms.optJSONObject(ms.length() - 1);
+            if (last == null || !last.optBoolean("mine") || last.optBoolean("deleted")) continue;
+            int state = tickState(last);
+            tick.setState(state, state == 3 ? BLUE : MUT);
+            tick.setContentDescription(state == 0 ? "na fila" : state == 1 ? "enviada"
+                    : state == 2 ? "entregue" : "visualizado");
+            ViewGroup.LayoutParams lp = tick.getLayoutParams();
+            int w = dp(state == 0 ? 14 : 19);
+            if (lp != null && lp.width != w) { lp.width = w; tick.setLayoutParams(lp); }
+        }
     }
     int tickState(JSONObject m) {
         String st = m.optString("status");
@@ -2937,14 +3079,25 @@ public class MainActivity extends Activity {
         if (last > 0) return "visto " + (sameDay(last, System.currentTimeMillis()) ? "hoje às " : "em ") + whenLabel(last);
         return relayConnectedCount() > 0 ? "relay pronto · esperando a pessoa" : "sem conexão · fila local";
     }
-    // Cabeçalho da conversa: digitando, online ou offline. Online só
-    // com o KONEX aberto em primeiro plano no aparelho da pessoa
+    // Cabeçalho da conversa: digitando, online ou offline, e o status
+    // da última mensagem minha (na fila/enviada/entregue/visualizado/
+    // ouvido) sincronizado com o balão e a lista de contatos. Online
+    // só com o KONEX aberto em primeiro plano no aparelho da pessoa
     // (mesma prova da bolinha verde); relay/direto em segundo plano
     // não contam e o modo de conexão continua só nos detalhes.
     String chatHeaderStatusText(JSONObject c) {
         Long until = typingUntil.get(c.optString("id"));
         if (until != null && until > System.currentTimeMillis()) return "digitando…";
-        return contactAppOpen(c) ? "online" : "offline";
+        String base = contactAppOpen(c) ? "online" : "offline";
+        JSONArray ms = messages(c.optString("id"));
+        if (ms.length() > 0) {
+            JSONObject last = ms.optJSONObject(ms.length() - 1);
+            if (last != null && last.optBoolean("mine") && !last.optBoolean("deleted")) {
+                String word = statusWord(last).replace(" · ", "").trim();
+                if (!word.isEmpty() && !"cancelada".equals(word)) base += " · " + word;
+            }
+        }
+        return base;
     }
     void updateChatHeader(final String contactId) {
         MainActivity owner = engineOwner;
@@ -2958,7 +3111,7 @@ public class MainActivity extends Activity {
             String headerStatus = chatHeaderStatusText(c);
             chatStatusView.setText(headerStatus);
             chatStatusView.setVisibility(View.VISIBLE);
-            chatStatusView.setTextColor(typing || "online".equals(headerStatus) ? GREEN : MUT);
+            chatStatusView.setTextColor(typing || headerStatus.startsWith("online") ? GREEN : MUT);
             if (typing) new Handler(Looper.getMainLooper()).postDelayed(new Runnable() { public void run() { updateChatHeader(contactId); } }, 4700);
         }});
     }
@@ -3272,7 +3425,7 @@ public class MainActivity extends Activity {
         col.addView(nameView);
         String headerStatus = chatHeaderStatusText(c);
         chatStatusView = text(headerStatus, 13,
-            headerStatus.startsWith("digitando") || "online".equals(headerStatus) ? GREEN : MUT, false);
+            headerStatus.startsWith("digitando") || headerStatus.startsWith("online") ? GREEN : MUT, false);
         chatStatusView.setSingleLine(true); chatStatusView.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(chatStatusView);
         who.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
@@ -7051,7 +7204,7 @@ public class MainActivity extends Activity {
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
             "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com retry curto e carimbada nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) só pelos 2 brokers mais rápidos pela latência medida pra não congestionar o relay público, recebimento com prioridade pra pacote pequeno, hello de rotina 4min com foto até o contato confirmar que tem (profile-ack; quem não tem pede o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa sem guardar; relay primeiro, direto oportunista" : "desligado nas configurações; só direto e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
-            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, tiques honestos atualizados no lugar mesmo com teclado aberto (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
+            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte Noto Color Emoji incorporada (aparelho antigo não mostra retângulo com risco), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +

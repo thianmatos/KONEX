@@ -1,3 +1,4 @@
 KONEX - prototipo em testes, longe de pronto By @thianmatos.
 QR Code: ZXing core 3.5.3, licença Apache 2.0 (https://github.com/zxing/zxing).
+Emojis: Noto Color Emoji, licença SIL Open Font License 1.1 (https://github.com/googlefonts/noto-emoji).
 Artes do app e do desenvolvedor: fornecidas por Christian Matos, usadas sem redesenho.
