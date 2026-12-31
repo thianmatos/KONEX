@@ -1,0 +1,3 @@
+KONEX - prototipo em testes, longe de pronto By @thianmatos.
+QR Code: ZXing core 3.5.3, licença Apache 2.0 (https://github.com/zxing/zxing).
+Artes do app e do desenvolvedor: fornecidas por Christian Matos, usadas sem redesenho.

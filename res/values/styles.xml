@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101012</item>
+        <item name="android:colorBackground">#101012</item>
+        <item name="android:colorBackgroundFloating">#1D1D20</item>
+        <item name="android:colorAccent">#F5F5F5</item>
+        <item name="android:colorControlNormal">#B8B8BC</item>
+        <item name="android:colorControlActivated">#F5F5F5</item>
+        <item name="android:colorControlHighlight">#33F5F5F5</item>
+        <item name="android:textColorPrimary">#F5F5F5</item>
+        <item name="android:textColorSecondary">#B8B8BC</item>
+        <item name="android:textColorHint">#8D8D93</item>
+        <item name="android:editTextColor">#F5F5F5</item>
+        <item name="android:statusBarColor">#101012</item>
+        <item name="android:navigationBarColor">#101012</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:dialogTheme">@style/HouseDialogTheme</item>
+        <item name="android:alertDialogTheme">@style/HouseDialogTheme</item>
+        <item name="android:popupMenuStyle">@style/HousePopupMenuStyle</item>
+        <item name="android:listPopupWindowStyle">@style/HouseListPopupWindowStyle</item>
+        <item name="android:actionModeStyle">@style/HouseActionModeStyle</item>
+        <item name="android:selectableItemBackground">@drawable/house_selectable</item>
+        <item name="android:selectableItemBackgroundBorderless">@drawable/house_selectable_borderless</item>
+        <item name="android:scrollbarThumbVertical">@drawable/house_scrollbar_thumb</item>
+        <item name="android:scrollbarThumbHorizontal">@drawable/house_scrollbar_thumb</item>
+        <item name="android:scrollbarTrackVertical">@android:color/transparent</item>
+        <item name="android:scrollbarTrackHorizontal">@android:color/transparent</item>
+        <item name="android:textSelectHandleLeft">@drawable/house_selection_handle</item>
+        <item name="android:textSelectHandleRight">@drawable/house_selection_handle</item>
+        <item name="android:textSelectHandle">@drawable/house_selection_handle</item>
+        <item name="android:textCursorDrawable">@drawable/house_cursor</item>
+    </style>
+
+    <style name="HouseDialogTheme" parent="@android:style/Theme.Material.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimAmount">0.72</item>
+        <item name="android:colorBackground">#1D1D20</item>
+        <item name="android:colorBackgroundFloating">#1D1D20</item>
+        <item name="android:colorAccent">#F5F5F5</item>
+        <item name="android:colorControlNormal">#B8B8BC</item>
+        <item name="android:colorControlActivated">#F5F5F5</item>
+        <item name="android:textColorPrimary">#F5F5F5</item>
+        <item name="android:textColorSecondary">#B8B8BC</item>
+        <item name="android:textColorHint">#8D8D93</item>
+        <item name="android:editTextColor">#F5F5F5</item>
+        <item name="android:windowAnimationStyle">@style/HouseDialogAnimation</item>
+        <item name="android:selectableItemBackground">@drawable/house_selectable</item>
+        <item name="android:scrollbarThumbVertical">@drawable/house_scrollbar_thumb</item>
+        <item name="android:scrollbarThumbHorizontal">@drawable/house_scrollbar_thumb</item>
+        <item name="android:textSelectHandleLeft">@drawable/house_selection_handle</item>
+        <item name="android:textSelectHandleRight">@drawable/house_selection_handle</item>
+        <item name="android:textSelectHandle">@drawable/house_selection_handle</item>
+        <item name="android:textCursorDrawable">@drawable/house_cursor</item>
+    </style>
+
+    <style name="HouseDialogAnimation">
+        <item name="android:windowEnterAnimation">@anim/house_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/house_dialog_exit</item>
+    </style>
+
+    <style name="HousePopupAnimation">
+        <item name="android:windowEnterAnimation">@anim/house_popup_enter</item>
+        <item name="android:windowExitAnimation">@anim/house_popup_exit</item>
+    </style>
+
+    <style name="HousePopupMenuStyle" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/house_popup_background</item>
+        <item name="android:popupAnimationStyle">@style/HousePopupAnimation</item>
+        <item name="android:overlapAnchor">true</item>
+    </style>
+
+    <style name="HouseListPopupWindowStyle" parent="@android:style/Widget.Material.ListPopupWindow">
+        <item name="android:popupBackground">@drawable/house_popup_background</item>
+        <item name="android:popupAnimationStyle">@style/HousePopupAnimation</item>
+        <item name="android:overlapAnchor">true</item>
+    </style>
+
+    <style name="HouseActionModeStyle" parent="@android:style/Widget.Material.ActionMode">
+        <item name="android:background">@drawable/house_popup_background</item>
+        <item name="android:titleTextStyle">@style/HouseActionModeText</item>
+        <item name="android:subtitleTextStyle">@style/HouseActionModeText</item>
+    </style>
+
+    <style name="HouseActionModeText">
+        <item name="android:textColor">#F5F5F5</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+</resources>

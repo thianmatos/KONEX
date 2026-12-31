@@ -1,0 +1,107 @@
+package com.christian.papodireto;
+
+import android.app.PendingIntent;
+import android.content.*;
+import android.content.pm.PackageInstaller;
+import android.os.Build;
+import android.widget.Toast;
+import java.io.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+// Instalação direta pelo PackageInstaller, com as travas anti-loop dos
+// outros apps: uma instalação por vez, mínimo de 60s entre tentativas
+// (guardado nas preferências), sessões velhas abandonadas e APK grande
+// demais recusado antes de copiar pra sessão.
+public final class UpdateInstaller {
+    private UpdateInstaller() {}
+    private static final AtomicBoolean installing = new AtomicBoolean(false);
+    private static final long MIN_INTERVAL_MS = 60_000L;
+    private static final long STALE_MS = 5 * 60_000L;
+    private static final long MAX_APK_BYTES = 5L * 1024 * 1024;
+    static final String PREF_LAST_ATTEMPT = "update_install_last_attempt";
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences("papo", Context.MODE_PRIVATE);
+    }
+    static void abandonOwnSessions(Context ctx) {
+        try {
+            PackageInstaller pi = ctx.getApplicationContext()
+                    .getPackageManager().getPackageInstaller();
+            for (PackageInstaller.SessionInfo s : pi.getMySessions()) {
+                try { pi.abandonSession(s.getSessionId()); } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+    }
+    static void clearInstalling() { installing.set(false); }
+
+    public static void install(final Context ctx, final File apk) {
+        final Context app = ctx.getApplicationContext();
+        long now = System.currentTimeMillis();
+        long last = prefs(app).getLong(PREF_LAST_ATTEMPT, 0);
+        if (installing.get() && now - last > STALE_MS) installing.set(false);
+        if (now - last < MIN_INTERVAL_MS) {
+            toast(app, "A instalação já foi tentada agora há pouco. "
+                    + "Aguarde um minuto e toque de novo se precisar.");
+            return;
+        }
+        if (!installing.compareAndSet(false, true)) {
+            toast(app, "A instalação já está em andamento. Aguarde a confirmação do Android.");
+            return;
+        }
+        prefs(app).edit().putLong(PREF_LAST_ATTEMPT, now).apply();
+        String alvo = UpdateNotifier.versionFromApkName(apk == null ? "" : apk.getName());
+        if (alvo.isEmpty()) alvo = prefs(app).getString("update_pending_version", "");
+        UpdateNotifier.markInstallStarting(app, alvo);
+        new Thread(new Runnable() { public void run() {
+            PackageInstaller.Session session = null;
+            try {
+                if (apk == null || !apk.exists() || apk.length() == 0)
+                    throw new Exception("arquivo da atualização não encontrado");
+                if (apk.length() > MAX_APK_BYTES)
+                    throw new Exception("arquivo da atualização grande demais ("
+                            + apk.length() + " bytes)");
+                PackageInstaller pi = app.getPackageManager().getPackageInstaller();
+                abandonOwnSessions(app);
+                PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                params.setAppPackageName(app.getPackageName());
+                params.setSize(apk.length());
+                int id = pi.createSession(params);
+                session = pi.openSession(id);
+                OutputStream out = session.openWrite("update.apk", 0, apk.length());
+                FileInputStream in = new FileInputStream(apk);
+                byte[] buf = new byte[65536]; int n; long written = 0;
+                while ((n = in.read(buf)) > 0) {
+                    written += n;
+                    if (written > apk.length())
+                        throw new Exception("arquivo cresceu durante a instalação");
+                    out.write(buf, 0, n);
+                }
+                in.close(); session.fsync(out); out.close();
+                Intent intent = new Intent(app, UpdateInstallReceiver.class);
+                intent.setAction(app.getPackageName() + ".UPDATE_INSTALL_RESULT");
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+                PendingIntent pending = PendingIntent.getBroadcast(app, id, intent, flags);
+                session.commit(pending.getIntentSender());
+            } catch (final Exception e) {
+                try { if (session != null) session.abandon(); } catch (Exception ignored) {}
+                abandonOwnSessions(app); clearInstalling();
+                fail(app, "Não foi possível iniciar a instalação (" + e.getMessage()
+                        + "). A atualização continua baixada: toque em Instalar atualização pra tentar de novo.");
+            }
+        }}, "konex-update-install").start();
+    }
+    private static void toast(final Context app, final String msg) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            public void run() { Toast.makeText(app, msg, Toast.LENGTH_LONG).show(); }
+        });
+    }
+    static void fail(Context ctx, String msg) { fail(ctx, msg, false); }
+    static void fail(Context ctx, String msg, boolean cancelled) {
+        try { prefs(ctx).edit().putString("update_install_error", msg).apply(); }
+        catch (Exception ignored) {}
+        UpdateNotifier.onUpdateFailed(ctx, cancelled);
+        toast(ctx.getApplicationContext(), msg);
+    }
+}
