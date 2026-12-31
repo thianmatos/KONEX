@@ -91,6 +91,23 @@ public class MainActivity extends Activity {
     // ack em threads diferentes leem a mesma foto velha e a última
     // gravação apaga a outra (entregue voltando pra enviada/na fila).
     final Object storeLock = new Object();
+    // Navegação entre abas/conversas: contatos e mensagens vivem em JSON
+    // inteiro no prefs e eram relidos/parseados dezenas de vezes por
+    // tela (ordenação chamava messages() a cada comparação, assinatura
+    // relia tudo, cada linha relia de novo). Cache do objeto parseado,
+    // invalidado pela própria string salva: navegar não parseia de novo
+    // enquanto nada mudou. Quem grava atualiza o cache junto.
+    volatile String contactsRawCache; volatile JSONArray contactsCache;
+    volatile String messagesRawCache; volatile JSONObject messagesCache;
+    // Foto de perfil e miniatura de mídia decodificadas em cache:
+    // avatar() decodificava o base64 inteiro a cada reconstrução de
+    // tela (lista, cabeçalho, aba de perfil, conversa).
+    final LruCache<String, Bitmap> avatarBitmapCache = new LruCache<String, Bitmap>(8 * 1024) {
+        protected int sizeOf(String key, Bitmap b) { return Math.max(1, b.getByteCount() / 1024); }
+    };
+    final LruCache<String, Bitmap> fileBitmapCache = new LruCache<String, Bitmap>(16 * 1024) {
+        protected int sizeOf(String key, Bitmap b) { return Math.max(1, b.getByteCount() / 1024); }
+    };
     TextView chatStatusView; ScrollView chatScroll; View chatDownButton;
     // Arbitragem de gesto do balão (mecânica do WhatsApp): depois que o
     // arrasto horizontal assume, o menu de toque longo daquele mesmo toque
@@ -541,8 +558,18 @@ public class MainActivity extends Activity {
     }
 
     // ---------- dados ----------
-    JSONArray contacts() { try { return new JSONArray(prefs.getString("contacts", "[]")); } catch (Exception e) { return new JSONArray(); } }
-    void saveContacts(JSONArray a) { prefs.edit().putString("contacts", a.toString()).apply(); }
+    JSONArray contacts() {
+        String raw = prefs.getString("contacts", "[]");
+        if (contactsCache != null && raw.equals(contactsRawCache)) return contactsCache;
+        try { contactsCache = new JSONArray(raw); } catch (Exception e) { contactsCache = new JSONArray(); }
+        contactsRawCache = raw;
+        return contactsCache;
+    }
+    void saveContacts(JSONArray a) {
+        String raw = a.toString();
+        contactsCache = a; contactsRawCache = raw;
+        prefs.edit().putString("contacts", raw).apply();
+    }
     JSONObject contact(String id) { JSONArray a = contacts(); for (int i = 0; i < a.length(); i++) { JSONObject c = a.optJSONObject(i); if (c != null && id.equals(c.optString("id"))) return c; } return null; }
     String contactName(JSONObject c) {
         if (c == null) return "Contato";
@@ -595,20 +622,31 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         saveContacts(a); return found;
     }
-    JSONObject allMessages() { try { return new JSONObject(prefs.getString("messages", "{}")); } catch (Exception e) { return new JSONObject(); } }
+    JSONObject allMessages() {
+        String raw = prefs.getString("messages", "{}");
+        if (messagesCache != null && raw.equals(messagesRawCache)) return messagesCache;
+        try { messagesCache = new JSONObject(raw); } catch (Exception e) { messagesCache = new JSONObject(); }
+        messagesRawCache = raw;
+        return messagesCache;
+    }
+    void saveAllMessages(JSONObject all) {
+        String raw = all.toString();
+        messagesCache = all; messagesRawCache = raw;
+        prefs.edit().putString("messages", raw).apply();
+    }
     JSONArray messages(String id) { JSONArray a = allMessages().optJSONArray(id); return a == null ? new JSONArray() : a; }
     void addMessage(String contactId, JSONObject m) {
       synchronized (storeLock) {
         try { JSONObject all = allMessages(); JSONArray a = all.optJSONArray(contactId); if (a == null) a = new JSONArray();
             for (int i = 0; i < a.length(); i++) if (m.optString("id").equals(a.optJSONObject(i).optString("id"))) return;
-            a.put(m); all.put(contactId, a); prefs.edit().putString("messages", all.toString()).apply();
+            a.put(m); all.put(contactId, a); saveAllMessages(all);
         } catch (Exception ignored) {}
       }
     }
     void setMessageStatus(String contactId, String msgId, String status) {
         try { JSONObject all = allMessages(); JSONArray a = all.optJSONArray(contactId); if (a == null) return;
             for (int i = 0; i < a.length(); i++) { JSONObject m = a.optJSONObject(i); if (msgId.equals(m.optString("id"))) m.put("status", status); }
-            all.put(contactId, a); prefs.edit().putString("messages", all.toString()).apply();
+            all.put(contactId, a); saveAllMessages(all);
         } catch (Exception ignored) {}
     }
     interface MsgEdit { void apply(JSONObject m) throws Exception; }
@@ -617,7 +655,7 @@ public class MainActivity extends Activity {
         try { JSONObject all = allMessages(); JSONArray a = all.optJSONArray(contactId); if (a == null) return false;
             boolean found = false;
             for (int i = 0; i < a.length(); i++) { JSONObject m = a.optJSONObject(i); if (m != null && msgId.equals(m.optString("id"))) { edit.apply(m); found = true; } }
-            if (found) { all.put(contactId, a); prefs.edit().putString("messages", all.toString()).apply(); }
+            if (found) { all.put(contactId, a); saveAllMessages(all); }
             return found;
         } catch (Exception e) { return false; }
       }
@@ -632,7 +670,7 @@ public class MainActivity extends Activity {
         try { JSONObject all = allMessages(); JSONArray a = all.optJSONArray(contactId); if (a == null) return;
             JSONArray out = new JSONArray();
             for (int i = 0; i < a.length(); i++) { JSONObject m = a.optJSONObject(i); if (m != null && !msgId.equals(m.optString("id"))) out.put(m); }
-            all.put(contactId, out); prefs.edit().putString("messages", all.toString()).apply();
+            all.put(contactId, out); saveAllMessages(all);
         } catch (Exception ignored) {}
       }
     }
@@ -770,7 +808,7 @@ public class MainActivity extends Activity {
         try { JSONObject all = allMessages(); JSONArray a = all.optJSONArray(contactId); if (a == null) return;
             for (int i = 0; i < a.length(); i++) { JSONObject m = a.optJSONObject(i);
                 if (m != null && !m.optBoolean("mine") && !m.optBoolean("read")) { m.put("read", true); ids.put(m.optString("id")); } }
-            all.put(contactId, a); prefs.edit().putString("messages", all.toString()).apply();
+            all.put(contactId, a); saveAllMessages(all);
         } catch (Exception ignored) {}
         }
         if (ids.length() > 0 && readReceiptsOn()) {
@@ -1782,8 +1820,14 @@ public class MainActivity extends Activity {
         i.setLayoutParams(new LinearLayout.LayoutParams(dp(wDp), -2)); return i; }
     Bitmap photoBitmap(String b64, int size) {
         if (b64 == null || b64.isEmpty()) return null;
+        String key = b64.length() + "|" + b64.hashCode() + "|" + size;
+        Bitmap cached = avatarBitmapCache.get(key);
+        if (cached != null) return cached;
         try { byte[] raw = Base64.decode(b64, Base64.NO_WRAP); Bitmap b = BitmapFactory.decodeByteArray(raw, 0, raw.length);
-            return b == null ? null : Bitmap.createScaledBitmap(b, size, size, true); } catch (Exception e) { return null; }
+            if (b == null) return null;
+            Bitmap scaled = Bitmap.createScaledBitmap(b, size, size, true);
+            avatarBitmapCache.put(key, scaled);
+            return scaled; } catch (Exception e) { return null; }
     }
     View avatar(String name, String photo, int sizeDp) {
         FrameLayout f = new FrameLayout(this); f.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
@@ -1969,9 +2013,10 @@ public class MainActivity extends Activity {
         else root.addView(scroll(content, 104), new FrameLayout.LayoutParams(-1, -1));
         LinearLayout bar = new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL); bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackground(round(0xF21D1D20, 34, LINE)); bar.setPadding(dp(10), dp(6), dp(10), dp(6)); bar.setElevation(dp(10));
-        bar.addView(tabItem("home", "Início", "home".equals(active), new View.OnClickListener() { public void onClick(View v) { showHome(); } }));
-        bar.addView(tabItem("plus", "Adicionar pessoa", "add".equals(active), new View.OnClickListener() { public void onClick(View v) { showAdd(); } }));
-        bar.addView(tabItem("profile", "Perfil e configurações", "settings".equals(active), new View.OnClickListener() { public void onClick(View v) { showSettings(); } }));
+        // Tocar na aba já aberta não reconstrói a tela inteira de novo.
+        bar.addView(tabItem("home", "Início", "home".equals(active), new View.OnClickListener() { public void onClick(View v) { if (!"home".equals(screen)) showHome(); } }));
+        bar.addView(tabItem("plus", "Adicionar pessoa", "add".equals(active), new View.OnClickListener() { public void onClick(View v) { if (!"add".equals(screen)) showAdd(); } }));
+        bar.addView(tabItem("profile", "Perfil e configurações", "settings".equals(active), new View.OnClickListener() { public void onClick(View v) { if (!"settings".equals(screen)) showSettings(); } }));
         int width = Math.min(windowWidthPx() - dp(28), dp(560));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, dp(68)); lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL; lp.bottomMargin = dp(14);
         root.addView(bar, lp);
@@ -2442,10 +2487,16 @@ public class MainActivity extends Activity {
         JSONArray cs = contacts();
         ArrayList<JSONObject> ordered = new ArrayList<JSONObject>();
         for (int i = 0; i < cs.length(); i++) { JSONObject c = cs.optJSONObject(i); if (c != null) ordered.add(c); }
+        // Último carimbo de cada contato uma vez só: o comparador
+        // relia as mensagens dos dois lados a cada comparação.
+        final Map<String, Long> lastTs = new HashMap<String, Long>();
+        for (JSONObject c : ordered) {
+            JSONArray ms = messages(c.optString("id"));
+            lastTs.put(c.optString("id"),
+                ms.length() == 0 ? 0L : ms.optJSONObject(ms.length() - 1).optLong("ts"));
+        }
         Collections.sort(ordered, new Comparator<JSONObject>() { public int compare(JSONObject a, JSONObject b) {
-            JSONArray am = messages(a.optString("id")), bm = messages(b.optString("id"));
-            long at = am.length() == 0 ? 0 : am.optJSONObject(am.length() - 1).optLong("ts");
-            long bt = bm.length() == 0 ? 0 : bm.optJSONObject(bm.length() - 1).optLong("ts");
+            long at = lastTs.get(a.optString("id")), bt = lastTs.get(b.optString("id"));
             if (at != bt) return at > bt ? -1 : 1;
             return contactName(a).compareToIgnoreCase(contactName(b));
         }});
@@ -2630,10 +2681,16 @@ public class MainActivity extends Activity {
         JSONArray cs = contacts();
         ArrayList<JSONObject> ordered = new ArrayList<JSONObject>();
         for (int i = 0; i < cs.length(); i++) { JSONObject c = cs.optJSONObject(i); if (c != null) ordered.add(c); }
+        // Último carimbo de cada contato uma vez só: o comparador
+        // relia as mensagens dos dois lados a cada comparação.
+        final Map<String, Long> lastTs = new HashMap<String, Long>();
+        for (JSONObject c : ordered) {
+            JSONArray ms = messages(c.optString("id"));
+            lastTs.put(c.optString("id"),
+                ms.length() == 0 ? 0L : ms.optJSONObject(ms.length() - 1).optLong("ts"));
+        }
         Collections.sort(ordered, new Comparator<JSONObject>() { public int compare(JSONObject a, JSONObject b) {
-            JSONArray am = messages(a.optString("id")), bm = messages(b.optString("id"));
-            long at = am.length() == 0 ? 0 : am.optJSONObject(am.length() - 1).optLong("ts");
-            long bt = bm.length() == 0 ? 0 : bm.optJSONObject(bm.length() - 1).optLong("ts");
+            long at = lastTs.get(a.optString("id")), bt = lastTs.get(b.optString("id"));
             if (at != bt) return at > bt ? -1 : 1;
             return contactName(a).compareToIgnoreCase(contactName(b));
         }});
@@ -5101,6 +5158,12 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
     Bitmap stickerBitmap(File f, int size) {
+        // Cache por arquivo+versão+tamanho pedido: abrir a conversa de
+        // novo não decodifica foto de fundo, foto da conversa e
+        // figurinha estática outra vez na thread da tela.
+        String key = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length() + "|" + size;
+        Bitmap cached = fileBitmapCache.get(key);
+        if (cached != null) return cached;
         try {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
@@ -5108,27 +5171,49 @@ public class MainActivity extends Activity {
             int sample = 1;
             while (Math.max(opts.outWidth, opts.outHeight) / sample > size * 2) sample *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options(); o2.inSampleSize = sample;
-            return BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
+            Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
+            if (b != null) fileBitmapCache.put(key, b);
+            return b;
         } catch (Exception e) { return null; }
     }
-    void setStickerImage(ImageView view, File f) {
-        if (Build.VERSION.SDK_INT >= 28) {
-            try {
-                android.graphics.drawable.Drawable d = android.graphics.ImageDecoder.decodeDrawable(
-                    android.graphics.ImageDecoder.createSource(f),
-                    new android.graphics.ImageDecoder.OnHeaderDecodedListener() {
-                        public void onHeaderDecoded(android.graphics.ImageDecoder decoder,
-                                android.graphics.ImageDecoder.ImageInfo info, android.graphics.ImageDecoder.Source source) {
-                            decoder.setTargetSize(384, 384);
-                        } });
-                view.setImageDrawable(d);
-                if (d instanceof android.graphics.drawable.AnimatedImageDrawable)
-                    ((android.graphics.drawable.AnimatedImageDrawable) d).start();
-                return;
-            } catch (Exception ignored) {}
-        }
-        Bitmap b = stickerBitmap(f, 256);
-        if (b != null) view.setImageBitmap(b);
+    void setStickerImage(final ImageView view, final File f) {
+        // Decodificar figurinha (animada inclusive) na thread da tela
+        // travava abrir/voltar pra conversa com várias figurinhas.
+        // Agora decodifica fora e entra no lugar; o token no tag evita
+        // uma decodificação velha cair numa view já trocada.
+        final String token = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length();
+        view.setTag(token);
+        if (view.getDrawable() == null) view.setBackground(round(CARD2, 18, LINE));
+        stickerThumbPool.execute(new Runnable() { public void run() {
+            android.graphics.drawable.Drawable decoded = null;
+            Bitmap bitmap = null;
+            if (Build.VERSION.SDK_INT >= 28) {
+                try {
+                    decoded = android.graphics.ImageDecoder.decodeDrawable(
+                        android.graphics.ImageDecoder.createSource(f),
+                        new android.graphics.ImageDecoder.OnHeaderDecodedListener() {
+                            public void onHeaderDecoded(android.graphics.ImageDecoder decoder,
+                                    android.graphics.ImageDecoder.ImageInfo info, android.graphics.ImageDecoder.Source source) {
+                                decoder.setTargetSize(384, 384);
+                            } });
+                } catch (Exception ignored) {}
+            }
+            if (decoded == null) bitmap = stickerBitmap(f, 256);
+            final android.graphics.drawable.Drawable d = decoded;
+            final Bitmap b = bitmap;
+            runOnUiThread(new Runnable() { public void run() {
+                if (!token.equals(view.getTag())) return;
+                if (d != null) {
+                    view.setBackground(null);
+                    view.setImageDrawable(d);
+                    if (d instanceof android.graphics.drawable.AnimatedImageDrawable)
+                        ((android.graphics.drawable.AnimatedImageDrawable) d).start();
+                } else if (b != null) {
+                    view.setBackground(null);
+                    view.setImageBitmap(b);
+                }
+            }});
+        }});
     }
     // Miniaturas do painel: grade virtualizada (GridView recicla as
     // células), decodificação fora da thread da tela, primeiro quadro
@@ -6107,7 +6192,7 @@ public class MainActivity extends Activity {
                 }
             }
             all.put(cid, out);
-            prefs.edit().putString("messages", all.toString()).apply();
+            saveAllMessages(all);
             stopSelecting();
             toast((removed + tombstoned) + (removed + tombstoned == 1 ? " mensagem apagada" : " mensagens apagadas")
                 + (tombstoned > 0 ? " · " + tombstoned + " pra todos" : ""));
@@ -6138,7 +6223,7 @@ public class MainActivity extends Activity {
             }
             JSONObject all = allMessages();
             all.put(cid, new JSONArray());
-            prefs.edit().putString("messages", all.toString()).apply();
+            saveAllMessages(all);
             saveOps(cid, new JSONArray());
             drafts.remove(cid);
             if (cid.equals(replyContactId)) { replyTarget = null; replyContactId = null; }
@@ -7483,6 +7568,7 @@ public class MainActivity extends Activity {
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
             "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, no que ela não tem, pela Noto Color Emoji CBDT incorporada (tablet Android 10 não mostra cápsula vazia nem retângulo com risco), reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem pra baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
+            "\nnavegacao=contatos/mensagens parseados em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa decodifica fora da thread da tela e entra no lugar, ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela" +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (antes 22050Hz/32kbps abafava)" +
