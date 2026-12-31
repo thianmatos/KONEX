@@ -3647,6 +3647,7 @@ public class MainActivity extends Activity {
         final int composerSelStart = composerFieldRef == null ? -1 : composerFieldRef.getSelectionStart();
         final int composerSelEnd = composerFieldRef == null ? -1 : composerFieldRef.getSelectionEnd();
         screen = "chat"; openChatId = cid; statusView = null;
+        if (freshOpen) warmStickerPanel();
         if (replyTarget != null && !cid.equals(replyContactId)) { replyTarget = null; replyContactId = null; }
         JSONArray ms = messages(cid);
         if (freshOpen) {
@@ -5483,16 +5484,25 @@ public class MainActivity extends Activity {
         String key = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length() + "|" + size;
         Bitmap cached = fileBitmapCache.get(key);
         if (cached != null) return cached;
+        Bitmap b = decodeSampledBitmap(f, size);
+        if (b != null) fileBitmapCache.put(key, b);
+        return b;
+    }
+    // Decodifica já reduzido para perto do tamanho de exibição: o
+    // resultado fica entre size e 2*size no maior lado. Antes o alvo
+    // era 2*size, então figurinha 512x512 pedida em 256 decodificava
+    // inteira (bitmap de ~1 MB para uma célula de 88dp) e o cache em
+    // memória cabia só algumas dezenas, expulsando tudo a cada rolagem.
+    Bitmap decodeSampledBitmap(File f, int size) {
         try {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null;
             int sample = 1;
-            while (Math.max(opts.outWidth, opts.outHeight) / sample > size * 2) sample *= 2;
+            while (Math.max(opts.outWidth, opts.outHeight) / (sample * 2) >= size) sample *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options(); o2.inSampleSize = sample;
-            Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
-            if (b != null) fileBitmapCache.put(key, b);
-            return b;
+            return BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
         } catch (Exception e) { return null; }
     }
     android.graphics.drawable.Drawable decodeStickerDrawable(File f) {
@@ -5553,12 +5563,27 @@ public class MainActivity extends Activity {
     // com teto. Antes o painel criava até 240 ImageViews de uma vez e
     // decodificava cada figurinha animada na tela: era o travamento.
     LruCache<String, Bitmap> stickerThumbCache;
-    final ExecutorService stickerThumbPool = new ThreadPoolExecutor(3, 3, 30, TimeUnit.SECONDS,
+    final ExecutorService stickerThumbPool = new ThreadPoolExecutor(
+        Math.max(3, Math.min(6, Runtime.getRuntime().availableProcessors() - 1)),
+        Math.max(3, Math.min(6, Runtime.getRuntime().availableProcessors() - 1)),
+        30, TimeUnit.SECONDS,
         new LinkedBlockingDeque<Runnable>() {
             // LIFO: a miniatura que acabou de entrar na tela decodifica
             // antes das que já saíram rolando (essas são descartadas).
             public boolean offer(Runnable r) { return super.offerFirst(r); }
-        });
+        },
+        new ThreadFactory() { public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "konex-figurinhas");
+            t.setPriority(Thread.NORM_PRIORITY + 1); return t;
+        }});
+    // Ícones dos pacotes na bandeja: fila própria, uma thread só e
+    // prioridade baixa. Com centenas de pacotes, eles disputavam a
+    // mesma fila das figurinhas visíveis da grade e atrasavam tudo.
+    final ExecutorService stickerTrayPool = Executors.newSingleThreadExecutor(
+        new ThreadFactory() { public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "konex-figurinhas-bandeja");
+            t.setPriority(Thread.MIN_PRIORITY + 1); return t;
+        }});
     LruCache<String, Bitmap> stickerThumbCache() {
         if (stickerThumbCache == null) {
             int capKb = (int) Math.max(8 * 1024,
@@ -5569,22 +5594,106 @@ public class MainActivity extends Activity {
         }
         return stickerThumbCache;
     }
+    // Cache persistente de miniaturas em disco: a primeira abertura
+    // decodifica a figurinha original (512x512, animada inclusive) e
+    // guarda uma miniatura pequena; nas próximas aberturas, mesmo
+    // depois de fechar o aplicativo, só a miniatura é lida. As
+    // figurinhas originais não são apagadas nem recomprimidas.
+    File stickerThumbDiskFile(String key) {
+        try {
+            File dir = new File(getCacheDir(), "sticker-thumbs");
+            if (!dir.exists()) dir.mkdirs();
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] digest = md.digest(key.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) sb.append(String.format("%02x", b));
+            return new File(dir, sb.toString() + ".webp");
+        } catch (Exception e) { return null; }
+    }
+    final AtomicInteger stickerThumbWrites = new AtomicInteger();
+    Bitmap loadOrMakeStickerThumb(File f, int bucket, String key) {
+        File disk = stickerThumbDiskFile(key);
+        if (disk != null && disk.length() > 0) {
+            Bitmap b = BitmapFactory.decodeFile(disk.getAbsolutePath());
+            if (b != null) return b;
+            disk.delete(); // miniatura corrompida: refaz abaixo
+        }
+        Bitmap b = decodeSampledBitmap(f, bucket);
+        if (b != null && disk != null) {
+            try {
+                File tmp = new File(disk.getParentFile(), disk.getName() + ".tmp");
+                FileOutputStream out = new FileOutputStream(tmp);
+                b.compress(Bitmap.CompressFormat.WEBP, 82, out);
+                out.close();
+                if (!tmp.renameTo(disk)) tmp.delete();
+                // Poda ocasional do cache de miniaturas (nunca das
+                // figurinhas): acima de ~6000 arquivos, apaga as
+                // miniaturas mais antigas em lote pequeno.
+                if (stickerThumbWrites.incrementAndGet() % 200 == 0) pruneStickerThumbDisk(disk.getParentFile());
+            } catch (Exception ignored) {}
+        }
+        return b;
+    }
+    void pruneStickerThumbDisk(File dir) {
+        try {
+            File[] files = dir.listFiles();
+            if (files == null || files.length <= 6000) return;
+            Arrays.sort(files, new Comparator<File>() {
+                public int compare(File a, File b) {
+                    long da = a.lastModified(), db = b.lastModified();
+                    return da < db ? -1 : da > db ? 1 : 0;
+                }});
+            for (int i = 0; i < files.length - 5000; i++) files[i].delete();
+        } catch (Exception ignored) {}
+    }
+    String stickerThumbKey(File f, int bucket) {
+        return f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length() + "|" + bucket;
+    }
     void loadStickerThumb(final ImageView view, final File f, final int bucket) {
-        final String key = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length() + "|" + bucket;
+        loadStickerThumb(view, f, bucket, true);
+    }
+    void loadStickerThumb(final ImageView view, final File f, final int bucket, boolean visible) {
+        final String key = stickerThumbKey(f, bucket);
         view.setTag(key);
         Bitmap cached = stickerThumbCache().get(key);
         if (cached != null) { view.setBackground(null); view.setImageBitmap(cached); return; }
         view.setImageBitmap(null);
         view.setBackground(round(CARD2, 14, LINE));
-        stickerThumbPool.execute(new Runnable() { public void run() {
-            if (!key.equals(view.getTag())) return; // célula reciclada
-            final Bitmap b = stickerBitmap(f, bucket);
+        (visible ? stickerThumbPool : stickerTrayPool).execute(new Runnable() { public void run() {
+            if (visible && !key.equals(view.getTag())) return; // célula reciclada
+            final Bitmap b = loadOrMakeStickerThumb(f, bucket, key);
             if (b == null) return;
             stickerThumbCache().put(key, b);
             runOnUiThread(new Runnable() { public void run() {
                 if (key.equals(view.getTag())) { view.setBackground(null); view.setImageBitmap(b); }
             }});
         }});
+    }
+    // Pré-carrega as primeiras miniaturas da aba (as que aparecem ao
+    // abrir o painel) assim que a lista fica pronta, sem esperar a
+    // grade pedir uma a uma. Uma vez por aba até invalidar.
+    final HashSet<String> stickerPreloadedTabs = new HashSet<String>();
+    void preloadStickerThumbs(final String tab, ArrayList<File> files) {
+        synchronized (stickerPreloadedTabs) {
+            if (!stickerPreloadedTabs.add(tab)) return;
+        }
+        final int bucket = stickerGridBucket();
+        final ArrayList<File> head = new ArrayList<File>(files.subList(0, Math.min(36, files.size())));
+        stickerTrayPool.execute(new Runnable() { public void run() {
+            for (final File f : head) {
+                final String key = stickerThumbKey(f, bucket);
+                if (stickerThumbCache().get(key) != null) continue;
+                stickerThumbPool.execute(new Runnable() { public void run() {
+                    Bitmap b = loadOrMakeStickerThumb(f, bucket, key);
+                    if (b != null) stickerThumbCache().put(key, b);
+                }});
+            }
+        }});
+    }
+    int stickerGridBucket() {
+        // Tamanho real da célula (88dp) em pixels, com teto: decodificar
+        // acima disso só gastava memória e tempo.
+        return Math.max(128, Math.min(224, dp(88)));
     }
     boolean stickerConforming(File f) {
         try {
@@ -5987,19 +6096,30 @@ public class MainActivity extends Activity {
     // aba até importar/favoritar/reusar invalidar.
     final HashMap<String, ArrayList<File>> stickerListCache = new HashMap<String, ArrayList<File>>();
     final HashSet<String> stickerListLoading = new HashSet<String>();
-    void invalidateStickerList(String tab) { synchronized (stickerListCache) { stickerListCache.remove(tab); } }
-    void invalidateStickerLists() { synchronized (stickerListCache) { stickerListCache.clear(); } }
+    void invalidateStickerList(String tab) {
+        synchronized (stickerListCache) { stickerListCache.remove(tab); }
+        synchronized (stickerPreloadedTabs) { stickerPreloadedTabs.remove(tab); }
+    }
+    void invalidateStickerLists() {
+        synchronized (stickerListCache) { stickerListCache.clear(); }
+        synchronized (stickerPreloadedTabs) { stickerPreloadedTabs.clear(); }
+    }
     // null = ainda carregando (o painel mostra o aviso e se reconstrói).
     ArrayList<File> stickerFilesForTabCached() {
         final String tab = stickerTab;
         synchronized (stickerListCache) {
             ArrayList<File> hit = stickerListCache.get(tab);
-            if (hit != null) return hit;
+            if (hit != null) { preloadStickerThumbs(tab, hit); return hit; }
             if (stickerListLoading.contains(tab)) return null;
             stickerListLoading.add(tab);
         }
+        startStickerListLoad(tab);
+        return null;
+    }
+    void startStickerListLoad(final String tab) {
         pool.execute(new Runnable() { public void run() {
             final ArrayList<File> built = stickerFilesForTab(tab);
+            preloadStickerThumbs(tab, built);
             runOnUiThread(new Runnable() { public void run() {
                 synchronized (stickerListCache) {
                     stickerListLoading.remove(tab);
@@ -6008,7 +6128,19 @@ public class MainActivity extends Activity {
                 if (stickerPanelOpen && tab.equals(stickerTab) && "chat".equals(screen)) refresh();
             }});
         }});
-        return null;
+    }
+    // Ao entrar na conversa, monta a lista da aba atual e pré-carrega
+    // as primeiras miniaturas em segundo plano: quando o painel abre,
+    // já está pronto em vez de começar do zero no toque.
+    void warmStickerPanel() {
+        final String tab = stickerTab;
+        synchronized (stickerListCache) {
+            ArrayList<File> hit = stickerListCache.get(tab);
+            if (hit != null) { preloadStickerThumbs(tab, hit); return; }
+            if (stickerListLoading.contains(tab)) return;
+            stickerListLoading.add(tab);
+        }
+        startStickerListLoad(tab);
     }
     ArrayList<File> stickerFilesForTab(String tab) {
         ArrayList<File> out = new ArrayList<File>();
@@ -6364,7 +6496,7 @@ public class MainActivity extends Activity {
                 : new File(new File(stickerDir(), pack.optString("id")), pack.optString("tray"));
             if (trayFile.exists()) {
                 ImageView tray = new ImageView(this); tray.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                loadStickerThumb(tray, trayFile, 96);
+                loadStickerThumb(tray, trayFile, 64, false);
                 chip.addView(tray, new LinearLayout.LayoutParams(dp(30), dp(30)));
             }
             TextView label = text(pack.optString("name", "Pacote"), 14, selected ? 0xFF101012 : FG, true);
@@ -6436,7 +6568,7 @@ public class MainActivity extends Activity {
                         sticker.setLayoutParams(new AbsListView.LayoutParams(-1, dp(88)));
                     }
                     final File file = gridFiles.get(position);
-                    loadStickerThumb(sticker, file, 256);
+                    loadStickerThumb(sticker, file, stickerGridBucket());
                     sticker.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                         JSONObject cc = contact(c.optString("id")); if (cc == null) return;
                         JSONObject reply = replyTarget; replyTarget = null; replyContactId = null;
@@ -7911,7 +8043,7 @@ public class MainActivity extends Activity {
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (anteriormente 22050Hz/32kbps)" +
-            "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar em uma figurinha da conversa abre balão compacto ancorado para salvar nos favoritos, encaminhar ou responder; importação de .webp e de .zip grande em streaming, pacotes de 30, progresso e cancelar" +
+            "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas decodificadas no tamanho da célula, cache em memória e cache persistente de miniaturas em disco (reabrir o aplicativo não decodifica as originais de novo), ícones dos pacotes em fila separada de baixa prioridade, lista e primeiras miniaturas pré-carregadas ao entrar na conversa, lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar em uma figurinha da conversa abre balão compacto ancorado para salvar nos favoritos, encaminhar ou responder; importação de .webp e de .zip grande em streaming, pacotes de 30, progresso e cancelar" +
             "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso real (arquivo completo no aparelho remove o indicador de carregamento e exibe a miniatura no local, mesmo com o teclado aberto) e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
                         "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+3 relays melhor pontuados, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e indicador verde somente com o KONEX aberto em primeiro plano, offline fora de primeiro plano; segundo plano, conexão direta e relay não ativam o indicador; presença em memória atualizada por qualquer pacote válido, leitura na conversa prova online, presença urgente QoS 1 pelos 3 relays melhor pontuados na rotação, heartbeat 12s, sem confirmação o estado expira em 35s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
             "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ativado, aviso oculto com o aplicativo aberto e mínimo silencioso com o aplicativo fechado, processo sem interface na inicialização do aparelho, após atualização e em reinícios" : "desativado; recebimento somente com o aplicativo aberto") +
