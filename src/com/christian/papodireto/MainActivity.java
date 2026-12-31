@@ -9,6 +9,8 @@ import android.hardware.Camera;
 import android.media.*;
 import android.provider.OpenableColumns;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.*;
 import android.provider.MediaStore;
 import android.text.Editable;
@@ -99,6 +101,16 @@ public class MainActivity extends Activity {
     // enquanto nada mudou. Quem grava atualiza o cache junto.
     volatile String contactsRawCache; volatile JSONArray contactsCache;
     volatile String messagesRawCache; volatile JSONObject messagesCache;
+    volatile String opsRawCache; volatile JSONObject opsCache;
+    // Gravações agrupadas: em rajada, serializar o JSON inteiro a cada
+    // mensagem/ack/leitura segurava o recebimento e as mensagens caíam
+    // todas de uma vez depois. O cache em memória é a verdade imediata;
+    // a escrita no prefs é coalescida em 250ms e forçada ao pausar.
+    final java.util.concurrent.atomic.AtomicBoolean storeWriteScheduled = new java.util.concurrent.atomic.AtomicBoolean(false);
+    volatile boolean contactsDirty, messagesDirty, opsDirty;
+    int chatRenderLimit = 120;
+    volatile String lastNotificationResult = "nenhuma nesta sessão";
+    volatile boolean networkCallbackRegistered;
     // Foto de perfil e miniatura de mídia decodificadas em cache:
     // avatar() decodificava o base64 inteiro a cada reconstrução de
     // tela (lista, cabeçalho, aba de perfil, conversa).
@@ -214,13 +226,19 @@ public class MainActivity extends Activity {
     final AtomicLong presenceSeq = new AtomicLong(0);
     final AtomicLong presenceGeneration = new AtomicLong(0);
     final Map<String,Long> lastPresenceSentAt = new ConcurrentHashMap<String,Long>();
+    // Presença em memória: gravar no JSON de contatos e rejeitar por
+    // sessão/sequência antiga fazia "visualizado sem online". Qualquer
+    // pacote válido atualiza o instante visto; pacote atrasado de
+    // segundo plano não apaga online mais novo (janela curta abaixo).
+    static class PresenceState { volatile boolean foreground; volatile long seenAt; volatile long senderAt; volatile long seq; volatile String session = ""; }
+    final Map<String,PresenceState> presenceStates = new ConcurrentHashMap<String,PresenceState>();
     final Handler presenceHandler = new Handler(Looper.getMainLooper());
     boolean presenceHeartbeatScheduled, presenceUiScheduled;
     final Map<String,View> presenceDots = new HashMap<String,View>();
     final Runnable presenceHeartbeat = new Runnable() { public void run() {
         if (!appForeground) { presenceHeartbeatScheduled = false; return; }
         sendPresenceAll();
-        presenceHandler.postDelayed(this, 20000);
+        presenceHandler.postDelayed(this, 12000);
     }};
     final Runnable presenceUiTick = new Runnable() { public void run() {
         if (!uiAlive || !appForeground || (!"home".equals(screen) && !"chat".equals(screen))) { presenceUiScheduled = false; return; }
@@ -250,6 +268,12 @@ public class MainActivity extends Activity {
             relayHelloSentAt.putAll(previous.relayHelloSentAt);
             secretCache.putAll(previous.secretCache);
             relayHelloPhotoHash.putAll(previous.relayHelloPhotoHash);
+            presenceStates.putAll(previous.presenceStates);
+            contactsCache = previous.contactsCache; contactsRawCache = previous.contactsRawCache; contactsDirty = previous.contactsDirty;
+            messagesCache = previous.messagesCache; messagesRawCache = previous.messagesRawCache; messagesDirty = previous.messagesDirty;
+            opsCache = previous.opsCache; opsRawCache = previous.opsRawCache; opsDirty = previous.opsDirty;
+            networkCallbackRegistered = previous.networkCallbackRegistered;
+            lastNotificationResult = previous.lastNotificationResult;
             relayStarted = previous.relayStarted;
             relayGeneration = previous.relayGeneration;
             relayStatus = previous.relayStatus;
@@ -327,10 +351,11 @@ public class MainActivity extends Activity {
         if (c != null) sendMessage(c, text);
     }
     public void handleNotificationRead(String contactId) {
-        markIncomingRead(contactId);
+        markIncomingRead(contactId, false);
         refresh();
     }
     @Override protected void onPause() {
+        flushStoresNow();
         appForeground = false;
         if (backgroundEnabled()) startBackgroundService();
         presenceHandler.removeCallbacks(presenceHeartbeat); presenceHeartbeatScheduled = false;
@@ -345,6 +370,7 @@ public class MainActivity extends Activity {
             cancelNotification(openChatId);
         }
         if (!running) startNetwork();
+        else if (relayOn() && relayConnectedCount() == 0) reconnectRelayNow();
         if (backgroundEnabled()) startBackgroundService();
         sendPresenceAll(true); startPresenceHeartbeat();
         if ("home".equals(screen) || "chat".equals(screen)) startPresenceUiTick();
@@ -365,7 +391,7 @@ public class MainActivity extends Activity {
     void startPresenceHeartbeat() {
         if (presenceHeartbeatScheduled) return;
         presenceHeartbeatScheduled = true;
-        presenceHandler.postDelayed(presenceHeartbeat, 20000);
+        presenceHandler.postDelayed(presenceHeartbeat, 12000);
     }
     void startPresenceUiTick() {
         if (presenceUiScheduled) return;
@@ -451,43 +477,43 @@ public class MainActivity extends Activity {
         return applyPresence(id, foreground, senderAt, 0, "");
     }
     boolean applyPresence(String id, boolean foreground, long senderAt, long seq, String session) {
-        JSONObject c = contact(id);
-        if (c == null) return false;
-        String storedSession = c.optString("presenceSession");
-        long storedSeq = c.optLong("presenceSeq");
-        long storedAt = c.optLong("presenceAt");
-        if (session != null && !session.isEmpty()) {
-            if (session.equals(storedSession) && seq > 0 && seq <= storedSeq) return false;
-        } else {
-            if (senderAt > 0 && senderAt <= storedAt) return false;
-            if (senderAt <= 0 && storedAt > 0) return false;
-        }
-        // Pacote qualquer carimba presença: gravar o JSON inteiro de
-        // contatos a cada mensagem/ack/digitando pesava no caminho de
-        // recebimento. Mesmo estado e sessão há menos de 10s: não grava
-        // de novo (a expiração de 45s continua valendo).
-        if (foreground == c.optBoolean("presenceForeground")
-                && (session == null ? "" : session).equals(storedSession)
-                && System.currentTimeMillis() - c.optLong("presenceSeenAt") < 10000) return true;
-        try {
-            JSONArray a = contacts();
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject item = a.optJSONObject(i);
-                if (item != null && id.equals(item.optString("id"))) {
-                    item.put("presenceForeground", foreground);
-                    item.put("presenceAt", senderAt);
-                    item.put("presenceSeq", seq);
-                    item.put("presenceSession", session == null ? "" : session);
-                    item.put("presenceSeenAt", System.currentTimeMillis());
-                }
+        if (id == null || contact(id) == null) return false;
+        PresenceState st = presenceStates.get(id);
+        if (st == null) { st = new PresenceState(); presenceStates.put(id, st); }
+        long now = System.currentTimeMillis();
+        synchronized (st) {
+            // Pacote atrasado (outro relay) dizendo segundo plano logo
+            // depois de prova fresca de primeiro plano não apaga online.
+            // Fora dessa janela, o estado mais recente recebido vale.
+            boolean freshOnline = st.foreground && now - st.seenAt < 8000;
+            if (!foreground && freshOnline && session != null && session.equals(st.session)
+                    && seq > 0 && st.seq > 0 && seq < st.seq) {
+                return true;
             }
-            saveContacts(a);
-            return true;
-        } catch (Exception e) { return false; }
+            st.foreground = foreground;
+            st.seenAt = now;
+            if (senderAt > 0) st.senderAt = senderAt;
+            if (seq > 0) st.seq = Math.max(st.seq, seq);
+            if (session != null && !session.isEmpty()) st.session = session;
+        }
+        return true;
+    }
+    // Leitura feita dentro da conversa prova aplicativo aberto mesmo se
+    // o carimbo de presença se perdeu/atrasou. "Marcar como lida" da
+    // notificação não passa por aqui.
+    void noteReadInChatPresence(String id) {
+        if (id == null || contact(id) == null) return;
+        PresenceState st = presenceStates.get(id);
+        if (st == null) { st = new PresenceState(); presenceStates.put(id, st); }
+        synchronized (st) { st.foreground = true; st.seenAt = System.currentTimeMillis(); }
+        refreshPresenceUi();
     }
     boolean contactAppOpen(JSONObject c) {
-        return c != null && c.optBoolean("presenceForeground")
-                && System.currentTimeMillis() - c.optLong("presenceSeenAt") < 45000;
+        if (c == null) return false;
+        PresenceState st = presenceStates.get(c.optString("id"));
+        if (st != null) return st.foreground && System.currentTimeMillis() - st.seenAt < 35000;
+        return c.optBoolean("presenceForeground")
+                && System.currentTimeMillis() - c.optLong("presenceSeenAt") < 35000;
     }
     void updatePresenceDots() {
         for (Map.Entry<String,View> e : new ArrayList<Map.Entry<String,View>>(presenceDots.entrySet())) {
@@ -567,7 +593,30 @@ public class MainActivity extends Activity {
     }
 
     // ---------- dados ----------
+    void scheduleStoreWrite() {
+        if (!storeWriteScheduled.compareAndSet(false, true)) return;
+        pool.execute(new Runnable() { public void run() {
+            try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            storeWriteScheduled.set(false);
+            flushStoresNow();
+            if (contactsDirty || messagesDirty || opsDirty) scheduleStoreWrite();
+        }});
+    }
+    void flushStoresNow() {
+        if (prefs == null) return;
+        synchronized (storeLock) {
+            try {
+                SharedPreferences.Editor e = prefs.edit();
+                boolean any = false;
+                if (contactsDirty && contactsCache != null) { String raw = contactsCache.toString(); contactsRawCache = raw; e.putString("contacts", raw); contactsDirty = false; any = true; }
+                if (messagesDirty && messagesCache != null) { String raw = messagesCache.toString(); messagesRawCache = raw; e.putString("messages", raw); messagesDirty = false; any = true; }
+                if (opsDirty && opsCache != null) { String raw = opsCache.toString(); opsRawCache = raw; e.putString("ops", raw); opsDirty = false; any = true; }
+                if (any) e.apply();
+            } catch (Exception ignored) {}
+        }
+    }
     JSONArray contacts() {
+        if (contactsCache != null && contactsDirty) return contactsCache;
         String raw = prefs.getString("contacts", "[]");
         if (contactsCache != null && raw.equals(contactsRawCache)) return contactsCache;
         try { contactsCache = new JSONArray(raw); } catch (Exception e) { contactsCache = new JSONArray(); }
@@ -575,9 +624,7 @@ public class MainActivity extends Activity {
         return contactsCache;
     }
     void saveContacts(JSONArray a) {
-        String raw = a.toString();
-        contactsCache = a; contactsRawCache = raw;
-        prefs.edit().putString("contacts", raw).apply();
+        contactsCache = a; contactsDirty = true; scheduleStoreWrite();
     }
     JSONObject contact(String id) { JSONArray a = contacts(); for (int i = 0; i < a.length(); i++) { JSONObject c = a.optJSONObject(i); if (c != null && id.equals(c.optString("id"))) return c; } return null; }
     String contactName(JSONObject c) {
@@ -632,6 +679,7 @@ public class MainActivity extends Activity {
         saveContacts(a); return found;
     }
     JSONObject allMessages() {
+        if (messagesCache != null && messagesDirty) return messagesCache;
         String raw = prefs.getString("messages", "{}");
         if (messagesCache != null && raw.equals(messagesRawCache)) return messagesCache;
         try { messagesCache = new JSONObject(raw); } catch (Exception e) { messagesCache = new JSONObject(); }
@@ -639,9 +687,7 @@ public class MainActivity extends Activity {
         return messagesCache;
     }
     void saveAllMessages(JSONObject all) {
-        String raw = all.toString();
-        messagesCache = all; messagesRawCache = raw;
-        prefs.edit().putString("messages", raw).apply();
+        messagesCache = all; messagesDirty = true; scheduleStoreWrite();
     }
     JSONArray messages(String id) { JSONArray a = allMessages().optJSONArray(id); return a == null ? new JSONArray() : a; }
     void addMessage(String contactId, JSONObject m) {
@@ -736,10 +782,17 @@ public class MainActivity extends Activity {
     }
     boolean peerChat2(String contactId) { JSONObject c = contact(contactId); return c != null && c.optBoolean("chat2"); }
     boolean peerMedia(String contactId) { JSONObject c = contact(contactId); return c != null && c.optBoolean("media"); }
-    JSONObject allOps() { try { return new JSONObject(prefs.getString("ops", "{}")); } catch (Exception e) { return new JSONObject(); } }
+    JSONObject allOps() {
+        if (opsCache != null && opsDirty) return opsCache;
+        String raw = prefs.getString("ops", "{}");
+        if (opsCache != null && raw.equals(opsRawCache)) return opsCache;
+        try { opsCache = new JSONObject(raw); } catch (Exception e) { opsCache = new JSONObject(); }
+        opsRawCache = raw;
+        return opsCache;
+    }
     JSONArray ops(String contactId) { JSONArray a = allOps().optJSONArray(contactId); return a == null ? new JSONArray() : a; }
     void saveOps(String contactId, JSONArray a) {
-        try { JSONObject all = allOps(); all.put(contactId, a); prefs.edit().putString("ops", all.toString()).apply(); } catch (Exception ignored) {}
+        try { JSONObject all = allOps(); all.put(contactId, a); opsCache = all; opsDirty = true; scheduleStoreWrite(); } catch (Exception ignored) {}
     }
     void queueOp(String contactId, JSONObject op) {
       synchronized (storeLock) {
@@ -811,7 +864,8 @@ public class MainActivity extends Activity {
             saveOps(contactId, out);
         }
     }
-    void markIncomingRead(String contactId) {
+    void markIncomingRead(String contactId) { markIncomingRead(contactId, true); }
+    void markIncomingRead(String contactId, boolean inChat) {
         final JSONArray ids = new JSONArray();
         synchronized (storeLock) {
         try { JSONObject all = allMessages(); JSONArray a = all.optJSONArray(contactId); if (a == null) return;
@@ -821,7 +875,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         }
         if (ids.length() > 0 && readReceiptsOn()) {
-            try { JSONObject op = new JSONObject(); op.put("kind", "read"); op.put("ids", ids); sendControl(contactId, op); } catch (Exception ignored) {}
+            try { JSONObject op = new JSONObject(); op.put("kind", "read"); op.put("ids", ids); op.put("readInChat", inChat); sendControl(contactId, op); } catch (Exception ignored) {}
         }
     }
     /**
@@ -856,8 +910,45 @@ public class MainActivity extends Activity {
     }
 
     // ---------- rede direta ----------
+    void registerNetworkCallback() {
+        if (networkCallbackRegistered) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getApplicationContext()
+                    .getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                public void onAvailable(Network network) {
+                    // Rede voltou/trocou: conexões relay antigas podem
+                    // estar meio-abertas. Fecha para reconectar já, em
+                    // vez de esperar watchdog e mensagens caírem em rajada.
+                    MainActivity e = engine();
+                    if (e != null && e.running && e.relayOn()) e.reconnectRelayNow();
+                }
+                public void onLost(Network network) {
+                    MainActivity e = engine();
+                    if (e != null) e.onRelayState("", false);
+                }
+            });
+            networkCallbackRegistered = true;
+        } catch (Exception ignored) {}
+    }
+    void reconnectRelayNow() {
+        if (!relayOn()) return;
+        if (!relayStarted) { startRelay(); return; }
+        final java.util.List<Relay.Client> old = new ArrayList<Relay.Client>(relayClients.values());
+        if (old.isEmpty()) return;
+        pool.execute(new Runnable() { public void run() {
+            for (Relay.Client client : old) {
+                try { client.close(); } catch (Exception ignored) {}
+            }
+            try { Thread.sleep(600); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            sendPresenceAll(true);
+            flushAllQueues(true);
+        }});
+    }
     void startNetwork() {
         running = true;
+        registerNetworkCallback();
         startRelay();
         pool.execute(new Runnable() { public void run() {
             try { server = new ServerSocket(PORT); setStatus("Conexão direta ativa em " + localIp() + ":" + PORT);
@@ -1004,7 +1095,7 @@ public class MainActivity extends Activity {
         JSONObject ack = new JSONObject(); ack.put("kind", "ack"); ack.put("id", m.optString("id"));
         sendControl(id, ack);
         if ((open || alreadyRead) && readReceiptsOn()) { JSONObject rd = new JSONObject(); rd.put("kind", "read");
-            rd.put("ids", new JSONArray().put(m.optString("id"))); sendControl(id, rd); }
+            rd.put("ids", new JSONArray().put(m.optString("id"))); rd.put("readInChat", open); sendControl(id, rd); }
         if (!open && !existed) notifyMessage(id, contactName(c), m.optString("text"));
         else if (!existed && appForeground && !(c != null && (c.optBoolean("muted") || c.optBoolean("blocked")))) vibrateReceive();
         typingUntil.remove(id);
@@ -1017,14 +1108,24 @@ public class MainActivity extends Activity {
         }});
         refresh();
     } else if ("read".equals(m.optString("kind"))) {
+        if (m.optBoolean("readInChat")) noteReadInChatPresence(id);
         JSONArray ids = m.optJSONArray("ids");
-        if (ids != null) for (int i = 0; i < ids.length(); i++) {
-            final String mid = ids.optString(i);
-            updateMessage(id, mid, new MsgEdit() { public void apply(JSONObject mm) throws Exception {
-                if ("cancelada".equals(mm.optString("status"))) return;
-                mm.put("status", "lida"); mm.put("readAt", System.currentTimeMillis());
-                if (mm.optLong("deliveredAt") == 0) mm.put("deliveredAt", System.currentTimeMillis());
-            }});
+        if (ids != null && ids.length() > 0) {
+            java.util.Set<String> wanted = new java.util.HashSet<String>();
+            for (int i = 0; i < ids.length(); i++) wanted.add(ids.optString(i));
+            synchronized (storeLock) {
+                try { JSONObject all = allMessages(); JSONArray a = all.optJSONArray(id);
+                    if (a != null) {
+                        for (int i = 0; i < a.length(); i++) { JSONObject mm = a.optJSONObject(i);
+                            if (mm != null && wanted.contains(mm.optString("id"))
+                                    && !"cancelada".equals(mm.optString("status"))) {
+                                mm.put("status", "lida"); mm.put("readAt", System.currentTimeMillis());
+                                if (mm.optLong("deliveredAt") == 0) mm.put("deliveredAt", System.currentTimeMillis());
+                            } }
+                        all.put(id, a); saveAllMessages(all);
+                    }
+                } catch (Exception ignored) {}
+            }
         }
         refresh();
     } else if ("typing".equals(m.optString("kind"))) {
@@ -1040,7 +1141,7 @@ public class MainActivity extends Activity {
             if (!mm.optBoolean("deleted")) { mm.put("text", newText); mm.put("edited", true); } } });
         if (id.equals(openChatId) && "chat".equals(screen) && readReceiptsOn()) {
             JSONObject rd = new JSONObject(); rd.put("kind", "read");
-            rd.put("ids", new JSONArray().put(m.optString("id"))); sendControl(id, rd);
+            rd.put("ids", new JSONArray().put(m.optString("id"))); rd.put("readInChat", true); sendControl(id, rd);
         }
         refresh();
     } else if ("delete".equals(m.optString("kind"))) {
@@ -1485,7 +1586,10 @@ public class MainActivity extends Activity {
                     return la < lb ? -1 : la > lb ? 1 : 0;
                 }
             });
-            // Pacote pequeno vai só pelos 2 brokers mais rápidos.
+            boolean urgentPresence = "presence".equals(kind) && plain.optBoolean("presenceUrgent");
+            // Pacote pequeno vai só pelos 2 brokers mais rápidos, exceto
+            // presença urgente (abrir/fechar): ela vai por todos, porque
+            // online atrasado era justamente o sintoma relatado.
             // Antes tudo (mensagem, entregue, visualizado e as
             // confirmações deles) saía quadruplicado nos 4 relays: uma
             // mensagem virava ~20 pacotes, o relay público começava a
@@ -1493,13 +1597,13 @@ public class MainActivity extends Activity {
             // Dois caminhos independentes mantêm a redundância; o
             // reenvio por falta de ack cobre o caminho que morrer.
             // Mídia continua no broker preferido (um só).
-            if (targets.size() > 2)
+            if (!urgentPresence && targets.size() > 2)
                 targets = new ArrayList<Relay.Client>(targets.subList(0, 2));
         }
         final boolean waitAck = mediaChunk;
-        // Presença/digitando são descartáveis: QoS 0, sem PUBACK nem
-        // fila do broker na frente da mensagem.
-        final int qos = ("presence".equals(kind) || "typing".equals(kind)) ? 0 : 1;
+        // Digitando é descartável (QoS 0). Presença vai QoS 1: QoS 0
+        // perdia justamente o pacote de online em relay público.
+        final int qos = "typing".equals(kind) ? 0 : 1;
         if (targets.size() == 1) { targets.get(0).publish(topic, payload, waitAck, qos); return 1; }
         // Publica em todos em paralelo e volta no primeiro pacote que
         // sai pelo socket: esperar o PUBACK do broker só atrasava o
@@ -1725,7 +1829,45 @@ public class MainActivity extends Activity {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             b.addAction(android.R.drawable.ic_menu_view, "Marcar como lida", readPending);
             nm.notify(notifId, b.build());
-        } catch (Exception ignored) {}
+            lastNotificationResult = "rica exibida canal=" + channelId + " em " + System.currentTimeMillis();
+        } catch (Exception richError) {
+            // Tablet Android 10: se foto/MessagingStyle/ação falhar, a
+            // notificação simples de reserva ainda avisa. Antes a
+            // exceção era engolida e nada caía, sem rastro.
+            try {
+                android.content.Context ctx = getApplicationContext();
+                NotificationManager nm = (NotificationManager) ctx.getSystemService(NOTIFICATION_SERVICE);
+                String channelId = notifSoundOn() ? "msgs" : "msgs_silent";
+                if (Build.VERSION.SDK_INT >= 26) {
+                    NotificationChannel ch = new NotificationChannel(channelId,
+                            notifSoundOn() ? "Mensagens" : "Mensagens sem som",
+                            notifSoundOn() ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT);
+                    if (!notifSoundOn()) ch.setSound(null, null);
+                    nm.createNotificationChannel(ch);
+                }
+                int notifId = notifIdFor(contactId);
+                Intent open = new Intent(ctx, MainActivity.class);
+                open.putExtra("openChatId", contactId);
+                open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent openIntent = PendingIntent.getActivity(ctx, notifId, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                Notification.Builder simple = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(ctx, channelId) : new Notification.Builder(ctx);
+                simple.setSmallIcon(R.drawable.logo_app)
+                    .setContentTitle(notifNameOn() ? name : "KONEX")
+                    .setContentText(notifPreviewOn() ? text : "Nova mensagem")
+                    .setContentIntent(openIntent).setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setVisibility(notifPreviewOn() ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_SECRET);
+                nm.notify(notifId, simple.build());
+                lastNotificationResult = "simples de reserva exibida canal=" + channelId
+                    + " (rica falhou: " + richError.getClass().getSimpleName() + ")";
+            } catch (Exception simpleError) {
+                lastNotificationResult = "falhou rica=" + richError.getClass().getSimpleName()
+                    + " simples=" + simpleError.getClass().getSimpleName()
+                    + " permitidas=" + notificationsAllowed();
+            }
+        }
     }
     void cancelNotification(String contactId) {
         try {
@@ -2658,7 +2800,9 @@ public class MainActivity extends Activity {
         sb.append(cid).append('|').append(contactName(c)).append('|')
           .append(c.optString("photo").hashCode()).append('|');
         JSONArray ms = messages(cid);
-        for (int i = 0; i < ms.length(); i++) {
+        int sigStart = Math.max(0, ms.length() - Math.max(120, chatRenderLimit));
+        sb.append("janela").append(sigStart).append('/').append(chatRenderLimit).append('|');
+        for (int i = sigStart; i < ms.length(); i++) {
             JSONObject m = ms.optJSONObject(i); if (m == null) continue;
             String st = m.optString("status");
             sb.append(m.optString("id")).append(',').append(m.optBoolean("mine")).append(',')
@@ -3454,7 +3598,7 @@ public class MainActivity extends Activity {
         if (replyTarget != null && !cid.equals(replyContactId)) { replyTarget = null; replyContactId = null; }
         JSONArray ms = messages(cid);
         if (freshOpen) {
-            chatDividerMsgId = null; chatDividerCount = 0; chatNearBottom = true; chatScrollY = 0;
+            chatDividerMsgId = null; chatDividerCount = 0; chatNearBottom = true; chatScrollY = 0; chatRenderLimit = 120;
             for (int i = 0; i < ms.length(); i++) { JSONObject m = ms.optJSONObject(i);
                 if (m != null && !m.optBoolean("mine") && !m.optBoolean("read")) {
                     if (chatDividerMsgId == null) chatDividerMsgId = m.optString("id");
@@ -3596,7 +3740,32 @@ public class MainActivity extends Activity {
         SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
         int maxBubble = Math.min(dp(560), Math.round(colWidth * 0.80f));
         long prevTs = 0; boolean prevMine = false; boolean hasPrev = false;
-        for (int i = 0; i < ms.length(); i++) {
+        // Abrir conversa longa desenhava todos os balões de uma vez e
+        // travava o carregamento, principalmente no tablet. Começa nas
+        // recentes; o histórico continua acessível pelo botão.
+        final int renderStart = Math.max(0, ms.length() - Math.max(120, chatRenderLimit));
+        if (renderStart > 0) {
+            final String anchorId = ms.optJSONObject(renderStart) == null ? ""
+                    : ms.optJSONObject(renderStart).optString("id");
+            Button earlier = button("Mostrar mensagens anteriores (" + renderStart + ")", false);
+            earlier.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                chatRenderLimit += 200;
+                JSONObject cc = contact(cid);
+                if (cc != null) {
+                    showChat(cc, false);
+                    if (chatScroll != null) chatScroll.postDelayed(new Runnable() { public void run() {
+                        View anchor = messageViews.get(anchorId);
+                        if (anchor != null && chatScroll != null)
+                            chatScroll.scrollTo(0, Math.max(0, anchor.getTop() - dp(70)));
+                    }}, 140);
+                }
+            }});
+            LinearLayout earlierWrap = new LinearLayout(this); earlierWrap.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams earlierLp = new LinearLayout.LayoutParams(-2, -2);
+            earlierLp.setMargins(dp(24), dp(2), dp(24), dp(10));
+            earlierWrap.addView(earlier, earlierLp); list.addView(earlierWrap);
+        }
+        for (int i = renderStart; i < ms.length(); i++) {
             final JSONObject m = ms.optJSONObject(i); if (m == null) continue;
             final boolean mine = m.optBoolean("mine");
             final JSONObject msgRefEarly = m;
@@ -4306,11 +4475,24 @@ public class MainActivity extends Activity {
         sv.postDelayed(bottom, 240);
     }
     void jumpToMessage(final String msgId) {
-        final View target = messageViews.get(msgId);
-        if (target == null || chatScroll == null) { toast("Mensagem original não está nesta conversa"); return; }
+        View target = messageViews.get(msgId);
+        if (target == null && openChatId != null) {
+            JSONArray ms = messages(openChatId);
+            for (int i = 0; i < ms.length(); i++) {
+                JSONObject m = ms.optJSONObject(i);
+                if (m != null && msgId.equals(m.optString("id"))) {
+                    chatRenderLimit = Math.max(chatRenderLimit, ms.length() - i + 20);
+                    JSONObject cc = contact(openChatId);
+                    if (cc != null) { showChat(cc, false); target = messageViews.get(msgId); }
+                    break;
+                }
+            }
+        }
+        final View jumpTarget = target;
+        if (jumpTarget == null || chatScroll == null) { toast("Mensagem original não está nesta conversa"); return; }
         chatScroll.post(new Runnable() { public void run() {
-            chatScroll.smoothScrollTo(0, Math.max(0, target.getTop() - dp(70)));
-            Object tag = target.getTag();
+            chatScroll.smoothScrollTo(0, Math.max(0, jumpTarget.getTop() - dp(70)));
+            Object tag = jumpTarget.getTag();
             if (tag instanceof View) {
                 final View bubble = (View) tag;
                 bubble.animate().alpha(0.35f).setDuration(160).withEndAction(new Runnable() { public void run() {
@@ -7670,16 +7852,17 @@ public class MainActivity extends Activity {
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
             "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, nos ausentes, pela Noto Color Emoji CBDT incorporada, reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem para baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde com citação e para fora encaminha (balão próprio: esquerda responde, direita encaminha; balão do contato: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa (foco/cursor restaurados na hora e IME restaurado com nova tentativa; fechar o teclado não é desfeito pela atualização adiada nem por mensagem nova, foco sozinho não reabre o teclado, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis como texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato somente localmente, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
-            "\nnavegacao=contatos/mensagens analisados e mantidos em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa aparece primeiro como imagem estática e depois animada, com plano B síncrono para nunca ficar quadrado preto, pedaços de mídia recebidos são conferidos por índice/posição/tamanho (duplicado e fora de ordem não corrompem o arquivo), ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela" +
+            "\nnavegacao=contatos/mensagens analisados e mantidos em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa aparece primeiro como imagem estática e depois animada, com plano B síncrono para nunca ficar quadrado preto, pedaços de mídia recebidos são conferidos por índice/posição/tamanho (duplicado e fora de ordem não corrompem o arquivo), ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela, conversa abre nas 120 mensagens recentes com botão para carregar anteriores, gravações de contatos/mensagens/ops agrupadas em rajada, reconexão do relay ao voltar/trocar a rede" +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (anteriormente 22050Hz/32kbps)" +
             "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar em uma figurinha da conversa abre balão compacto ancorado para salvar nos favoritos, encaminhar ou responder; importação de .webp e de .zip grande em streaming, pacotes de 30, progresso e cancelar" +
             "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso real (arquivo completo no aparelho remove o indicador de carregamento e exibe a miniatura no local, mesmo com o teclado aberto) e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
-                        "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e indicador verde somente com o KONEX aberto em primeiro plano, offline fora de primeiro plano; segundo plano, conexão direta e relay não ativam o indicador; sem confirmação, o estado expira em 45s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
+                        "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e indicador verde somente com o KONEX aberto em primeiro plano, offline fora de primeiro plano; segundo plano, conexão direta e relay não ativam o indicador; presença em memória atualizada por qualquer pacote válido, leitura na conversa prova online, presença urgente QoS 1 por todos os relays, heartbeat 12s, sem confirmação o estado expira em 35s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
             "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ativado, aviso oculto com o aplicativo aberto e mínimo silencioso com o aplicativo fechado, processo sem interface na inicialização do aparelho, após atualização e em reinícios" : "desativado; recebimento somente com o aplicativo aberto") +
             "\nnotificações=" + (notifOn() ? "ligadas" : "desligadas") +
             " nome=" + notifNameOn() + " prévia=" + notifPreviewOn() + " foto=" + notifPhotoOn() +
+            " permitidasAndroid=" + notificationsAllowed() + " ultima=" + lastNotificationResult +
             "\natualização=GitHub thianmatos/KONEX, busca automática 2x/dia e manual no último botão da aba de perfil, janela de atualização com download e instalação dentro do aplicativo, protótipo em testes longe de pronto" +
             "\nperfil=nome " + (hasProfileName() ? "configurado" : "pendente; o primeiro uso solicita o nome de perfil, sem nome padrão")
             + ", foto " + (profilePhoto().isEmpty() ? "sem foto" : "configurada")

@@ -239,7 +239,7 @@ final class Relay {
                 if (!connected) return;
                 long now = System.currentTimeMillis();
                 // Conexão meio-aberta (NAT derrubou sem avisar): sem ler
-                // nada há 35s (nem PINGRESP), o caminho está morto —
+                // nada há 25s (nem PINGRESP), o caminho está morto —
                 // fecha pra reconectar já. PUBACK demorado sozinho NÃO
                 // mata mais a conexão: relay público atrasa a confirmação
                 // sob carga, e derrubar/reconectar todos os brokers por
@@ -247,7 +247,7 @@ final class Relay {
                 // Só conta como morto se também não lê nada há 15s.
                 boolean ackStuck = false;
                 for (Long sentAt : ackSentAt.values()) if (now - sentAt > 20000) { ackStuck = true; break; }
-                if (now - lastRead > 35000 || (ackStuck && now - lastRead > 15000)) { closeSocket(); return; }
+                if (now - lastRead > 25000 || (ackStuck && now - lastRead > 12000)) { closeSocket(); return; }
                 // Escrita travada no socket (buffer cheio/caminho morto)
                 // segura o sendPacket sincronizado e até o ping: fecha
                 // por fora pra destravar quem está escrevendo.
@@ -257,7 +257,7 @@ final class Relay {
                 // prenderia esta thread também; o fechamento aos 25s
                 // acima destrava todo mundo.
                 long writeAge = now - lastWrite;
-                if (writeAge > 8000 && writeAge < 12000) {
+                if (writeAge > 8000 && writeAge < 20000) {
                     try { sendPacket(0xC0, new byte[0]); }
                     catch (IOException e) { closeSocket(); return; }
                 }
