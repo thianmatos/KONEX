@@ -3196,7 +3196,10 @@ public class MainActivity extends Activity {
                 qcol.addView(qtext);
                 quote.addView(qcol, new LinearLayout.LayoutParams(0, -2, 1));
                 final String targetId = m.optString("replyId");
-                quote.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { jumpToMessage(targetId); } });
+                quote.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                    if (selectingMessages && cid.equals(selectingContactId)) {
+                        toggleSelected(contact(cid), msgRefEarly); return; }
+                    jumpToMessage(targetId); } });
                 LinearLayout.LayoutParams quoteLp = new LinearLayout.LayoutParams(-1, -2);
                 quoteLp.setMargins(0, 0, 0, dp(6));
                 bubble.addView(quote, quoteLp);
@@ -3231,7 +3234,13 @@ public class MainActivity extends Activity {
                     playIconLp.gravity = Gravity.CENTER;
                     playBtn.addView(playIcon, playIconLp);
                     playBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return; }
                         JSONObject cc = contact(cid); if (cc != null) togglePlay(cc, msgRefEarly); } });
+                    playBtn.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return true; }
+                        messageMenu(contact(cid), msgRefEarly, bubble); return true; } });
                     voiceRow.addView(playBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
                     LinearLayout voiceCol = new LinearLayout(this); voiceCol.setOrientation(LinearLayout.VERTICAL);
                     voiceCol.setPadding(dp(10), 0, 0, 0);
@@ -3243,8 +3252,14 @@ public class MainActivity extends Activity {
                         playWaveView = wave;
                     }
                     wave.setOnTouchListener(new View.OnTouchListener() {
+                        long downAt;
                         public boolean onTouch(View v, MotionEvent e) {
+                            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) downAt = e.getEventTime();
                             if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                                if (selectingMessages && cid.equals(selectingContactId)) {
+                                    toggleSelected(contact(cid), msgRefEarly); return true; }
+                                if (e.getEventTime() - downAt > 450) {
+                                    messageMenu(contact(cid), msgRefEarly, bubble); return true; }
                                 float fraction = Math.max(0f, Math.min(1f, e.getX() / Math.max(1, v.getWidth())));
                                 if (msgRefEarly.optString("id").equals(playingId) && player != null) {
                                     try { player.seekTo(Math.round(fraction * player.getDuration())); } catch (Exception ignored) {}
@@ -3272,7 +3287,14 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams speedLp = new LinearLayout.LayoutParams(-2, -2);
                     speedLp.setMargins(dp(8), 0, 0, 0);
                     speed.setLayoutParams(speedLp);
-                    speed.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { cycleSpeed(); } });
+                    speed.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return; }
+                        cycleSpeed(); } });
+                    speed.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return true; }
+                        messageMenu(contact(cid), msgRefEarly, bubble); return true; } });
                     voiceMeta.addView(speed);
                     voiceCol.addView(voiceMeta);
                     voiceRow.addView(voiceCol);
@@ -3288,6 +3310,8 @@ public class MainActivity extends Activity {
                             toggleSelected(contact(cid), msgRefEarly); return; }
                         JSONObject cc = contact(cid); if (cc != null) stickerTapDialog(cc, msgRefEarly); } });
                     sticker.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return true; }
                         messageMenu(contact(cid), msgRefEarly, bubble); return true; } });
                     mediaFrame.addView(sticker, new FrameLayout.LayoutParams(dp(168), dp(168)));
                 } else if ("photo".equals(msgType) || "video".equals(msgType)) {
@@ -3301,8 +3325,12 @@ public class MainActivity extends Activity {
                     if (thumb != null) image.setImageBitmap(thumb);
                     else image.setBackground(round(mine ? mineInner : theirsInner, 14, LINE));
                     image.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return; }
                         JSONObject cc = contact(cid); if (cc != null) openMedia(cc, msgRefEarly); } });
                     image.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return true; }
                         messageMenu(contact(cid), msgRefEarly, bubble); return true; } });
                     int mediaW = Math.min(dp(272), maxBubble - dp(22));
                     mediaFrame.addView(image, new FrameLayout.LayoutParams(mediaW, dp(210)));
@@ -3338,8 +3366,12 @@ public class MainActivity extends Activity {
                         (m.optString("mime").isEmpty() ? "" : " · " + m.optString("mime")), 12, mine ? mineMuted : theirsMuted, false));
                     docRow.addView(docCol, new LinearLayout.LayoutParams(dp(190), -2));
                     docRow.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return; }
                         JSONObject cc = contact(cid); if (cc != null) openMedia(cc, msgRefEarly); } });
                     docRow.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return true; }
                         messageMenu(contact(cid), msgRefEarly, bubble); return true; } });
                     mediaFrame.addView(docRow);
                 }
@@ -3371,6 +3403,8 @@ public class MainActivity extends Activity {
                     closeLp.gravity = Gravity.CENTER;
                     cancelBtn.addView(close, closeLp);
                     cancelBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return; }
                         JSONObject cc = contact(cid); if (cc != null) cancelTransfer(cc, msgRefEarly); } });
                     FrameLayout.LayoutParams cancelLp = new FrameLayout.LayoutParams(dp(36), dp(36));
                     cancelLp.gravity = Gravity.TOP | Gravity.RIGHT; cancelLp.setMargins(0, dp(6), dp(6), 0);
@@ -3383,6 +3417,10 @@ public class MainActivity extends Activity {
                     caption.setAutoLinkMask(Linkify.WEB_URLS);
                     caption.setLinkTextColor(mine ? 0xFF0B57A4 : 0xFF7FC4FF);
                     caption.setMovementMethod(LinkMovementMethod.getInstance());
+                    caption.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                        if (selectingMessages && cid.equals(selectingContactId)) {
+                            toggleSelected(contact(cid), msgRefEarly); return true; }
+                        messageMenu(contact(cid), msgRefEarly, bubble); return true; } });
                     bubble.addView(caption);
                 }
             } else {
@@ -3391,6 +3429,8 @@ public class MainActivity extends Activity {
                 body.setLinkTextColor(mine ? 0xFF0B57A4 : 0xFF7FC4FF);
                 body.setMovementMethod(LinkMovementMethod.getInstance());
                 body.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                    if (selectingMessages && cid.equals(selectingContactId)) {
+                        toggleSelected(contact(cid), msgRefEarly); return true; }
                     messageMenu(contact(cid), msgRefEarly, bubble); return true; } });
                 bubble.addView(body);
             }
@@ -4322,12 +4362,15 @@ public class MainActivity extends Activity {
         try {
             recFile = new File(getCacheDir(), "gravacao-" + System.currentTimeMillis() + ".m4a");
             recorder = new MediaRecorder();
+            // Qualidade de voz: 22050Hz/32kbps deixava o áudio abafado
+            // (corta agudos e o AAC esmaga a voz). 48kHz/96kbps mono
+            // mantém presença e inteligibilidade; 1 min ≈ 720 KB.
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-            recorder.setAudioSamplingRate(22050);
+            recorder.setAudioSamplingRate(48000);
             recorder.setAudioChannels(1);
-            recorder.setAudioEncodingBitRate(32000);
+            recorder.setAudioEncodingBitRate(96000);
             recorder.setOutputFile(recFile.getAbsolutePath());
             recorder.prepare(); recorder.start();
             recording = true; recLocked = false; recPaused = false; recPreview = false;
@@ -6709,11 +6752,11 @@ public class MainActivity extends Activity {
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
             "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) por todos os brokers com retry curto e carimbada nas mensagens, presença de rotina/digitando pelos 2 brokers mais rápidos pela latência medida, recebimento com prioridade pra pacote pequeno, hello de rotina 4min sem foto repetida, tópico com hash da chave do par, pacote cifrado, sessão limpa sem guardar; relay primeiro, direto oportunista" : "desligado nas configurações; só direto e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
-            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, tiques honestos atualizados no lugar mesmo com teclado aberto (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar, menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote, limpar conversa, opções no canto superior, renomear contato só local, digitando" +
+            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, tiques honestos atualizados no lugar mesmo com teclado aberto (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar, menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
-                        "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido" +
+                        "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (antes 22050Hz/32kbps abafava)" +
             "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar numa figurinha da conversa salva nos favoritos; importa .webp e .zip grande em streaming, pacotes de 30, progresso e cancelar" +
             "\nmidia=foto/vídeo/documento com legenda, prévia, progresso e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
                         "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e bolinha verde só com o KONEX aberto em primeiro plano, offline fora dele; segundo plano, direto e relay não acendem; sem confirmação apaga em 45s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
