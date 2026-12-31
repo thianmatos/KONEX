@@ -16,8 +16,7 @@ import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextPaint;
-import android.text.style.CharacterStyle;
-import android.text.style.UpdateAppearance;
+import android.text.style.MetricAffectingSpan;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
@@ -124,6 +123,7 @@ public class MainActivity extends Activity {
         }
         else if ("chat".equals(screen) && openChatId != null) {
             JSONObject c = contact(openChatId); if (c == null) return;
+            updateMediaTransferStates(openChatId);
             // Mudança só de status (na fila/enviada/entregue/visualizado/
             // ouvido) NÃO reconstrói a conversa: balão, cabeçalho embaixo
             // do nome e prévia dos contatos atualizam no lugar, na hora,
@@ -1693,8 +1693,11 @@ public class MainActivity extends Activity {
     GradientDrawable round(int color, int radius, int stroke) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); if (stroke != 0) d.setStroke(dp(1), stroke); return d; }
     // Emojis: aparelho antigo (tablet Android 10) não conhece emoji
     // novo e mostra o retângulo com risco na diagonal. A fonte Noto
-    // Color Emoji vai incorporada no app e é aplicada só nos trechos
-    // de emoji; o texto comum continua na fonte do sistema.
+    // Color Emoji incorporada é CBDT (bitmap colorido, o formato que
+    // Android antigo desenha; a COLR nova abria cápsula vazia no
+    // tablet) e só entra nos trechos que a fonte do aparelho NÃO tem:
+    // emoji que o sistema conhece continua na fonte colorida dele,
+    // com as sequências (bandeira, ZWJ, tom de pele) intactas.
     Typeface emojiTypeface; boolean emojiTypefaceTried;
     Typeface emojiTypeface() {
         if (!emojiTypefaceTried) {
@@ -1704,10 +1707,18 @@ public class MainActivity extends Activity {
         }
         return emojiTypeface;
     }
-    static class EmojiSpan extends CharacterStyle implements UpdateAppearance {
+    static class EmojiSpan extends MetricAffectingSpan {
         final Typeface typeface;
         EmojiSpan(Typeface t) { typeface = t; }
         public void updateDrawState(TextPaint tp) { tp.setTypeface(typeface); }
+        public void updateMeasureState(TextPaint tp) { tp.setTypeface(typeface); }
+    }
+    Paint systemEmojiPaint;
+    boolean systemHasEmoji(String seq) {
+        try {
+            if (systemEmojiPaint == null) systemEmojiPaint = new Paint();
+            return systemEmojiPaint.hasGlyph(seq);
+        } catch (Exception e) { return false; }
     }
     boolean isEmojiCodePoint(int cp) {
         return (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF)
@@ -1749,7 +1760,7 @@ public class MainActivity extends Activity {
                 }
                 break;
             }
-            if (anyEmoji) {
+            if (anyEmoji && !systemHasEmoji(s.substring(start, i))) {
                 if (out == null) out = new SpannableString(s);
                 out.setSpan(new EmojiSpan(tf), start, i, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
@@ -3373,6 +3384,8 @@ public class MainActivity extends Activity {
         final boolean goEnd = scrollEnd || freshOpen || (grew && (chatNearBottom || lastMine));
         chatLastMsgCount = ms.length();
         messageViews.clear(); messageMetaViews.clear(); messageTickViews.clear();
+        progressViews.clear(); progressLabels.clear(); progressWraps.clear();
+        progressCancelViews.clear(); mediaImageViews.clear();
 
         final int mineColor = chatMineColor(c), theirsColor = chatTheirsColor(c);
         final int mineText = contrastText(mineColor), theirsText = contrastText(theirsColor);
@@ -3576,8 +3589,13 @@ public class MainActivity extends Activity {
                 bubble.addView(body);
             } else if (isMedia) {
                 File mediaFile = messageFile(m);
-                boolean ready = mediaFile.exists() && !"recebendo".equals(m.optString("status"))
-                    && !"cancelada".equals(m.optString("status"));
+                // Arquivo completo no aparelho é a verdade: se ele já
+                // está inteiro aqui, a mídia está baixada, mesmo que um
+                // status velho ainda diga "recebendo". O loading não
+                // pode mentir mostrando download de arquivo pronto.
+                boolean fileComplete = mediaFile.exists()
+                    && (m.optLong("size") <= 0 || mediaFile.length() >= m.optLong("size"));
+                boolean ready = fileComplete && !"cancelada".equals(m.optString("status"));
                 FrameLayout mediaFrame = new FrameLayout(this);
                 if ("voice".equals(msgType)) {
                     LinearLayout voiceRow = new LinearLayout(this); voiceRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -3662,6 +3680,7 @@ public class MainActivity extends Activity {
                     sticker.setContentDescription("Figurinha");
                     if (ready) setStickerImage(sticker, mediaFile);
                     else sticker.setBackground(round(CARD2, 18, LINE));
+                    mediaImageViews.put(m.optString("id"), sticker);
                     sticker.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                         if (selectingMessages && cid.equals(selectingContactId)) {
                             toggleSelected(contact(cid), msgRefEarly); return; }
@@ -3681,6 +3700,7 @@ public class MainActivity extends Activity {
                     if (ready) thumb = "photo".equals(msgType) ? stickerBitmap(mediaFile, 640) : videoThumb(mediaFile);
                     if (thumb != null) image.setImageBitmap(thumb);
                     else image.setBackground(round(mine ? mineInner : theirsInner, 14, LINE));
+                    mediaImageViews.put(m.optString("id"), image);
                     image.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                         if (selectingMessages && cid.equals(selectingContactId)) {
                             toggleSelected(contact(cid), msgRefEarly); return; }
@@ -3733,7 +3753,8 @@ public class MainActivity extends Activity {
                     mediaFrame.addView(docRow);
                 }
                 String transferStatus = m.optString("status");
-                if ("enviando".equals(transferStatus) || "recebendo".equals(transferStatus)
+                boolean downloading = "recebendo".equals(transferStatus) && !ready;
+                if ("enviando".equals(transferStatus) || downloading
                         || ("na fila".equals(transferStatus) && mine)) {
                     FrameLayout progressWrap = new FrameLayout(this);
                     progressWrap.setBackground(round(0xAA101012, 999, 0));
@@ -3752,6 +3773,7 @@ public class MainActivity extends Activity {
                     FrameLayout.LayoutParams progressLp = new FrameLayout.LayoutParams(dp(62), dp(62));
                     progressLp.gravity = Gravity.CENTER;
                     mediaFrame.addView(progressWrap, progressLp);
+                    progressWraps.put(m.optString("id"), progressWrap);
                     FrameLayout cancelBtn = new FrameLayout(this);
                     cancelBtn.setContentDescription("Cancelar transferência");
                     cancelBtn.setBackground(round(0xCC101012, 999, LINE));
@@ -3766,6 +3788,7 @@ public class MainActivity extends Activity {
                     FrameLayout.LayoutParams cancelLp = new FrameLayout.LayoutParams(dp(36), dp(36));
                     cancelLp.gravity = Gravity.TOP | Gravity.RIGHT; cancelLp.setMargins(0, dp(6), dp(6), 0);
                     mediaFrame.addView(cancelBtn, cancelLp);
+                    progressCancelViews.put(m.optString("id"), cancelBtn);
                 }
                 bubble.addView(mediaFrame);
                 if (!m.optString("text").isEmpty() && !"voice".equals(msgType) && !"sticker".equals(msgType)) {
@@ -3824,7 +3847,8 @@ public class MainActivity extends Activity {
             String rMine = m.optString("reactionMine"), rTheirs = m.optString("reactionTheirs");
             if (!rMine.isEmpty() || !rTheirs.isEmpty()) {
                 String chipText = rMine.equals(rTheirs) ? rMine + " 2" : (rMine + " " + rTheirs).trim();
-                TextView chip = text(chipText, 13, FG, false);
+                TextView chip = text(chipText, 14, FG, false);
+                chip.setGravity(Gravity.CENTER); chip.setMinWidth(dp(30)); chip.setMinHeight(dp(24));
                 chip.setBackground(round(CARD, 999, LINE)); chip.setPadding(dp(8), dp(2), dp(8), dp(2));
                 LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(-2, -2);
                 chipLp.setMargins(dp(mine ? 0 : 10), dp(-7), dp(mine ? 10 : 0), dp(2));
@@ -4518,6 +4542,43 @@ public class MainActivity extends Activity {
             refresh();
             return m;
         } catch (Exception e) { toast("Não consegui preparar o arquivo"); return null; }
+    }
+    // Loading de mídia honesto, atualizado no lugar: arquivo completo
+    // no aparelho = baixado, o anel some e a miniatura entra, mesmo
+    // com teclado aberto (antes a reconstrução esperava o teclado
+    // fechar e o "baixando" ficava mentindo sobre arquivo pronto).
+    void updateMediaTransferStates(String contactId) {
+        if (progressWraps.isEmpty()) return;
+        for (String msgId : new ArrayList<String>(progressWraps.keySet())) {
+            JSONObject m = findMessage(contactId, msgId);
+            if (m == null) continue;
+            File file = messageFile(m);
+            boolean complete = file.exists()
+                && (m.optLong("size") <= 0 || file.length() >= m.optLong("size"));
+            String st = m.optString("status");
+            boolean active = "enviando".equals(st)
+                || ("recebendo".equals(st) && !complete)
+                || ("na fila".equals(st) && m.optBoolean("mine"));
+            if (active) continue;
+            View wrap = progressWraps.remove(msgId);
+            if (wrap != null) wrap.setVisibility(View.GONE);
+            View cancel = progressCancelViews.remove(msgId);
+            if (cancel != null) cancel.setVisibility(View.GONE);
+            progressViews.remove(msgId); progressLabels.remove(msgId);
+            if (complete && "recebendo".equals(st)) {
+                updateMessage(contactId, msgId, new MsgEdit() { public void apply(JSONObject mm) throws Exception {
+                    mm.put("status", "recebida"); mm.put("progress", 100); } });
+            }
+            ImageView image = mediaImageViews.get(msgId);
+            if (image != null && complete) {
+                String type = m.optString("type");
+                if ("sticker".equals(type)) setStickerImage(image, file);
+                else if ("photo".equals(type) || "video".equals(type)) {
+                    Bitmap thumb = "photo".equals(type) ? stickerBitmap(file, 640) : videoThumb(file);
+                    if (thumb != null) { image.setImageBitmap(thumb); image.setBackground(null); }
+                }
+            }
+        }
     }
     void updateProgress(final String contactId, final String msgId, final int percent, boolean store) {
         if (store) updateMessage(contactId, msgId, new MsgEdit() { public void apply(JSONObject mm) throws Exception {
@@ -5725,6 +5786,7 @@ public class MainActivity extends Activity {
         return Uri.parse("content://com.christian.papodireto.media/" + messageFile(m).getName());
     }
     void openMedia(JSONObject c, JSONObject m) {
+        updateMediaTransferStates(c.optString("id"));
         File file = messageFile(m);
         if (!file.exists()) { toast("Arquivo ainda não chegou neste aparelho"); return; }
         String type = m.optString("type");
@@ -6178,6 +6240,19 @@ public class MainActivity extends Activity {
                 }});
                 reactions.addView(e, new LinearLayout.LayoutParams(0, dp(46), 1));
             }
+            // Botão "Mais": abre o balão com todos os emojis, separados
+            // por categorias laterais e rolagem pra baixo.
+            final View menuAnchor = anchor;
+            TextView more = text("Mais", 13, FG, true); more.setGravity(Gravity.CENTER);
+            more.setBackground(round(CARD2, 999, LINE));
+            more.setContentDescription("Mais emojis");
+            more.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                popup.dismiss();
+                emojiPickerBalloon(c, m, menuAnchor);
+            }});
+            LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(0, dp(38), 1.25f);
+            moreLp.setMargins(dp(4), dp(4), dp(2), dp(4));
+            reactions.addView(more, moreLp);
             body.addView(reactions, new LinearLayout.LayoutParams(-1, dp(46)));
             View rdiv = new View(this); rdiv.setBackgroundColor(LINE);
             LinearLayout.LayoutParams rdlp = new LinearLayout.LayoutParams(-1, dp(1));
@@ -6250,6 +6325,171 @@ public class MainActivity extends Activity {
         int xoff = m.optBoolean("mine") ? anchor.getWidth() - width : 0;
         popup.showAsDropDown(anchor, xoff, dp(4));
     }
+
+    // Seletor completo de emojis pra reagir: balão separado ancorado na
+    // mensagem, categorias na lateral esquerda e grade rolável pra
+    // baixo. Toque longo num emoji de pessoa/mão abre os tons de pele.
+    void emojiPickerBalloon(final JSONObject c, final JSONObject m, View anchor) {
+        if (c == null || anchor == null) return;
+        int width = Math.min(dp(380), Math.max(dp(300), windowWidthPx() - dp(24)));
+        int height = Math.min(dp(480), Math.max(dp(320),
+            getResources().getDisplayMetrics().heightPixels - dp(80)));
+        LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.HORIZONTAL);
+        body.setBackground(round(CARD, 20, LINE));
+        body.setPadding(dp(6), dp(6), dp(6), dp(6));
+        if (Build.VERSION.SDK_INT >= 21) body.setElevation(dp(12));
+        final PopupWindow popup = new PopupWindow(body, width, height, true);
+        popup.setOutsideTouchable(true);
+        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        popup.setAnimationStyle(android.R.style.Animation_Dialog);
+
+        LinearLayout rail = new LinearLayout(this); rail.setOrientation(LinearLayout.VERTICAL);
+        ScrollView railScroll = new ScrollView(this);
+        railScroll.setVerticalScrollBarEnabled(false);
+        railScroll.addView(rail, new ScrollView.LayoutParams(-1, -2));
+        body.addView(railScroll, new LinearLayout.LayoutParams(dp(64), -1));
+        View railDivider = new View(this); railDivider.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams rdLp = new LinearLayout.LayoutParams(dp(1), -1);
+        rdLp.setMargins(dp(4), dp(6), dp(4), dp(6));
+        body.addView(railDivider, rdLp);
+
+        LinearLayout right = new LinearLayout(this); right.setOrientation(LinearLayout.VERTICAL);
+        final TextView title = text(EmojiCatalog.NAMES[0], 15, FG, true);
+        title.setPadding(dp(8), dp(6), dp(8), dp(4));
+        right.addView(title);
+        final GridView grid = new GridView(this);
+        grid.setNumColumns(width >= dp(350) ? 6 : 5);
+        grid.setHorizontalSpacing(dp(2)); grid.setVerticalSpacing(dp(2));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setVerticalScrollBarEnabled(true);
+        right.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+        body.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
+
+        final String[][] current = new String[][] { EmojiCatalog.EMOJIS[0] };
+        final BaseAdapter adapter = new BaseAdapter() {
+            public int getCount() { return current[0].length; }
+            public Object getItem(int i) { return current[0][i]; }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View convert, ViewGroup parent) {
+                TextView cell = convert instanceof TextView ? (TextView) convert : null;
+                if (cell == null) {
+                    cell = new TextView(MainActivity.this);
+                    cell.setGravity(Gravity.CENTER);
+                    cell.setTextSize(25);
+                    cell.setLayoutParams(new GridView.LayoutParams(-1, dp(48)));
+                }
+                final String emoji = current[0][i];
+                cell.setText(emojiText(emoji));
+                cell.setContentDescription("Reagir com " + emoji);
+                boolean active = emoji.equals(m.optString("reactionMine"));
+                cell.setBackground(active ? round(CARD2, 12, FG) : null);
+                cell.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                    popup.dismiss();
+                    reactToMessage(c, m, emoji);
+                }});
+                cell.setOnLongClickListener(new View.OnLongClickListener() {
+                    public boolean onLongClick(View v) {
+                        String[] variants = skinToneVariants(emoji);
+                        if (variants == null) return false;
+                        skinToneBalloon(c, m, v, variants, popup);
+                        return true;
+                    }});
+                return cell;
+            }
+        };
+        grid.setAdapter(adapter);
+
+        final ArrayList<View> railItems = new ArrayList<View>();
+        for (int i = 0; i < EmojiCatalog.NAMES.length; i++) {
+            final int cat = i;
+            LinearLayout item = new LinearLayout(this); item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(2), dp(7), dp(2), dp(7));
+            item.setContentDescription("Categoria " + EmojiCatalog.NAMES[i]);
+            TextView icon = text(EmojiCatalog.ICONS[i], 20, FG, false);
+            icon.setGravity(Gravity.CENTER);
+            item.addView(icon);
+            TextView label = text(EmojiCatalog.NAMES[i], 9, MUT, false);
+            label.setGravity(Gravity.CENTER); label.setSingleLine(true);
+            item.addView(label);
+            item.setBackground(i == 0 ? round(CARD2, 14, LINE) : null);
+            item.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                current[0] = EmojiCatalog.EMOJIS[cat];
+                title.setText(EmojiCatalog.NAMES[cat]);
+                for (int j = 0; j < railItems.size(); j++)
+                    railItems.get(j).setBackground(j == cat ? round(CARD2, 14, LINE) : null);
+                adapter.notifyDataSetChanged();
+                grid.setSelection(0);
+            }});
+            railItems.add(item);
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(-1, -2);
+            itemLp.setMargins(0, dp(2), 0, dp(2));
+            rail.addView(item, itemLp);
+        }
+        int[] loc = new int[2];
+        anchor.getLocationOnScreen(loc);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int x = m.optBoolean("mine") ? loc[0] + anchor.getWidth() - width : loc[0];
+        x = Math.max(dp(12), Math.min(x, screenW - width - dp(12)));
+        int y = loc[1] + anchor.getHeight() + dp(4);
+        if (y + height > screenH - dp(12)) y = loc[1] - height - dp(4);
+        if (y < dp(12)) y = dp(12);
+        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y);
+    }
+    boolean skinToneEligible(int cp) {
+        return cp == 0x261D || (cp >= 0x270A && cp <= 0x270D) || cp == 0x1F385
+            || (cp >= 0x1F3C3 && cp <= 0x1F3CC) || (cp >= 0x1F442 && cp <= 0x1F450)
+            || (cp >= 0x1F466 && cp <= 0x1F487) || cp == 0x1F574 || cp == 0x1F575
+            || cp == 0x1F57A || cp == 0x1F590 || cp == 0x1F595 || cp == 0x1F596
+            || (cp >= 0x1F645 && cp <= 0x1F64F) || (cp >= 0x1F918 && cp <= 0x1F91F)
+            || cp == 0x1F926 || (cp >= 0x1F930 && cp <= 0x1F939)
+            || (cp >= 0x1F93C && cp <= 0x1F93E) || (cp >= 0x1F9B5 && cp <= 0x1F9BB)
+            || (cp >= 0x1F9CD && cp <= 0x1F9DF) || (cp >= 0x1FAF0 && cp <= 0x1FAF8);
+    }
+    String[] skinToneVariants(String emoji) {
+        int i = 0;
+        while (i < emoji.length()) {
+            int cp = emoji.codePointAt(i);
+            if (cp >= 0x1F3FB && cp <= 0x1F3FF) return null;
+            if (skinToneEligible(cp)) {
+                int after = i + Character.charCount(cp);
+                if (after < emoji.length() && emoji.codePointAt(after) == 0xFE0F) after++;
+                String[] out = new String[6];
+                out[0] = emoji;
+                for (int t = 0; t < 5; t++)
+                    out[t + 1] = emoji.substring(0, i + Character.charCount(cp))
+                        + new String(Character.toChars(0x1F3FB + t)) + emoji.substring(after);
+                return out;
+            }
+            i += Character.charCount(cp);
+        }
+        return null;
+    }
+    void skinToneBalloon(final JSONObject c, final JSONObject m, View anchor,
+                         final String[] variants, final PopupWindow parentPopup) {
+        LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBackground(round(CARD, 18, LINE));
+        row.setPadding(dp(6), dp(6), dp(6), dp(6));
+        if (Build.VERSION.SDK_INT >= 21) row.setElevation(dp(12));
+        final PopupWindow popup = new PopupWindow(row,
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, true);
+        popup.setOutsideTouchable(true);
+        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        popup.setAnimationStyle(android.R.style.Animation_Dialog);
+        for (final String emoji : variants) {
+            TextView cell = text(emoji, 25, FG, false);
+            cell.setGravity(Gravity.CENTER);
+            cell.setContentDescription("Reagir com " + emoji);
+            cell.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                popup.dismiss();
+                if (parentPopup != null) parentPopup.dismiss();
+                reactToMessage(c, m, emoji);
+            }});
+            row.addView(cell, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        }
+        popup.showAsDropDown(anchor, 0, dp(4));
+    }
     JSONObject menuMessage;
     // voz, figurinhas e mídia
     MediaRecorder recorder; File recFile; long recStartElapsed, recPausedTotal, recPauseStarted;
@@ -6267,6 +6507,13 @@ public class MainActivity extends Activity {
     final Map<String, Long> receivingBytes = new ConcurrentHashMap<String, Long>();
     final Map<String, ProgressRing> progressViews = new HashMap<String, ProgressRing>();
     final Map<String, TextView> progressLabels = new HashMap<String, TextView>();
+    // Anel de transferência e miniatura por mensagem: quando o arquivo
+    // termina de baixar/enviar, o loading some e a miniatura entra no
+    // lugar, sem reconstruir a conversa (teclado aberto não pode
+    // segurar um "baixando" que já acabou).
+    final Map<String, View> progressWraps = new HashMap<String, View>();
+    final Map<String, View> progressCancelViews = new HashMap<String, View>();
+    final Map<String, ImageView> mediaImageViews = new HashMap<String, ImageView>();
     boolean stickerPanelOpen; String stickerTab = "all";
     File pendingFile; String pendingType, pendingName, pendingMime, pendingContactId;
     long pendingSize, pendingDur; JSONObject pendingReply;
@@ -7234,13 +7481,13 @@ public class MainActivity extends Activity {
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
             "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com retry curto e carimbada nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) só pelos 2 brokers mais rápidos pela latência medida pra não congestionar o relay público, recebimento com prioridade pra pacote pequeno, hello de rotina 4min com foto até o contato confirmar que tem (profile-ack; quem não tem pede o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa sem guardar; relay primeiro, direto oportunista" : "desligado nas configurações; só direto e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
-            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte Noto Color Emoji incorporada (aparelho antigo não mostra retângulo com risco), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
+            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, no que ela não tem, pela Noto Color Emoji CBDT incorporada (tablet Android 10 não mostra cápsula vazia nem retângulo com risco), reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem pra baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (antes 22050Hz/32kbps abafava)" +
             "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar numa figurinha da conversa abre balão compacto ancorado pra salvar nos favoritos, encaminhar ou responder; importa .webp e .zip grande em streaming, pacotes de 30, progresso e cancelar" +
-            "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
+            "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso honesto (arquivo completo no aparelho some com o loading e mostra a miniatura no lugar, mesmo com teclado aberto) e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
                         "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e bolinha verde só com o KONEX aberto em primeiro plano, offline fora dele; segundo plano, direto e relay não acendem; sem confirmação apaga em 45s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
             "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ligado, aviso escondido com o app aberto e mínimo silencioso com ele fechado, motor sem tela no boot/atualização/restart" : "desligado; só recebe com o app aberto") +
             "\nnotificações=" + (notifOn() ? "ligadas" : "desligadas") +
