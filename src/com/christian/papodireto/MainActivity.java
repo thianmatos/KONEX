@@ -3308,7 +3308,7 @@ public class MainActivity extends Activity {
                     sticker.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                         if (selectingMessages && cid.equals(selectingContactId)) {
                             toggleSelected(contact(cid), msgRefEarly); return; }
-                        JSONObject cc = contact(cid); if (cc != null) stickerTapDialog(cc, msgRefEarly); } });
+                        JSONObject cc = contact(cid); if (cc != null) stickerTapDialog(cc, msgRefEarly, bubble); } });
                     sticker.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
                         if (selectingMessages && cid.equals(selectingContactId)) {
                             toggleSelected(contact(cid), msgRefEarly); return true; }
@@ -3905,34 +3905,85 @@ public class MainActivity extends Activity {
         toast("Respondendo a mensagem");
     }
     // Tocar numa figurinha da conversa: salvar nos favoritos num toque,
-    // sem precisar caçar no toque longo.
-    void stickerTapDialog(final JSONObject c, final JSONObject m) {
+    // sem precisar caçar no toque longo. Balão compacto ancorado na
+    // própria figurinha, igual aos menus da conversa/mensagem: sem
+    // título, sem botão Fechar e sem janela gigante central. Tocar
+    // fora (ou voltar) fecha.
+    void stickerTapDialog(final JSONObject c, final JSONObject m, View anchor) {
         final File file = messageFile(m);
         if (!file.exists()) { toast("Figurinha ainda não chegou neste aparelho"); return; }
+        if (anchor == null) anchor = messageViews.get(m.optString("id"));
+        if (anchor == null) anchor = chatScroll;
+        if (anchor == null) return;
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackground(round(CARD, 20, LINE));
+        body.setPadding(dp(6), dp(6), dp(6), dp(6));
+        if (Build.VERSION.SDK_INT >= 21) body.setElevation(dp(12));
+        int width = Math.min(dp(264), Math.max(dp(220), windowWidthPx() - dp(24)));
+        final PopupWindow popup = new PopupWindow(body, width,
+            WindowManager.LayoutParams.WRAP_CONTENT, true);
+        popup.setOutsideTouchable(true);
+        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        popup.setAnimationStyle(android.R.style.Animation_Dialog);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        body.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         ImageView image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setContentDescription("Figurinha");
         setStickerImage(image, file);
-        body.addView(image, new LinearLayout.LayoutParams(-1, dp(300)));
-        final AlertDialog d = houseDialog("Figurinha", body);
+        LinearLayout.LayoutParams imageLp = new LinearLayout.LayoutParams(dp(176), dp(176));
+        imageLp.gravity = Gravity.CENTER_HORIZONTAL;
+        imageLp.setMargins(0, dp(2), 0, dp(4));
+        content.addView(image, imageLp);
+        View divider = new View(this); divider.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(-1, dp(1));
+        dividerLp.setMargins(dp(12), dp(2), dp(12), dp(2));
+        content.addView(divider, dividerLp);
         final boolean fav = isFavoriteSticker(file);
-        Button favBtn = button(fav ? "Tirar das favoritas" : "Salvar nas favoritas", true);
-        favBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            d.dismiss(); toggleFavoriteSticker(file); } });
-        body.addView(favBtn);
-        Button fwd = button("Encaminhar", false);
-        fwd.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            d.dismiss(); forwardMessageDialog(c, m); } });
-        body.addView(fwd);
-        Button reply = button("Responder", false);
-        reply.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            d.dismiss(); startReply(c, m); } });
-        body.addView(reply);
-        Button close = button("Fechar", false);
-        close.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); } });
-        body.addView(close);
-        d.show();
+        String[] labels = {
+            fav ? "Tirar das favoritas" : "Salvar nas favoritas",
+            "Encaminhar",
+            "Responder"
+        };
+        for (int i = 0; i < labels.length; i++) {
+            final int action = i;
+            Button row = new Button(this);
+            row.setText(labels[i]); row.setAllCaps(false); row.setTextSize(15);
+            row.setTextColor(FG);
+            row.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            row.setBackgroundColor(Color.TRANSPARENT);
+            row.setMinHeight(dp(45)); row.setMinimumHeight(dp(45));
+            row.setPadding(dp(14), dp(4), dp(14), dp(4));
+            row.setSingleLine(true); row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                popup.dismiss();
+                if (action == 0) toggleFavoriteSticker(file);
+                else if (action == 1) forwardMessageDialog(c, m);
+                else startReply(c, m);
+            }});
+            content.addView(row, new LinearLayout.LayoutParams(-1, dp(45)));
+            if (i < labels.length - 1) {
+                View rowDivider = new View(this); rowDivider.setBackgroundColor(LINE);
+                LinearLayout.LayoutParams rowDividerLp = new LinearLayout.LayoutParams(-1, dp(1));
+                rowDividerLp.setMargins(dp(14), 0, dp(14), 0);
+                content.addView(rowDivider, rowDividerLp);
+            }
+        }
+        // Altura limitada à tela: em paisagem/tablet o conteúdo rola
+        // dentro do balão em vez de estourar pra fora.
+        int heightCap = Math.max(dp(220),
+            Math.min(dp(440), getResources().getDisplayMetrics().heightPixels - dp(48)));
+        body.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        popup.setHeight(Math.min(body.getMeasuredHeight(), heightCap));
+        // Alinha com o lado da figurinha: minha encosta a borda direita,
+        // a da pessoa encosta a esquerda. Abre logo abaixo; sem espaço
+        // embaixo, o Android vira pra cima sozinho.
+        int xoff = m.optBoolean("mine") ? anchor.getWidth() - width : 0;
+        popup.showAsDropDown(anchor, xoff, dp(4));
     }
     void forwardMessageDialog(final JSONObject from, final JSONObject m) {
         if (m.optBoolean("deleted")) { toast("Mensagem apagada não dá pra encaminhar"); return; }
@@ -6757,7 +6808,7 @@ public class MainActivity extends Activity {
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (antes 22050Hz/32kbps abafava)" +
-            "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar numa figurinha da conversa salva nos favoritos; importa .webp e .zip grande em streaming, pacotes de 30, progresso e cancelar" +
+            "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar numa figurinha da conversa abre balão compacto ancorado pra salvar nos favoritos, encaminhar ou responder; importa .webp e .zip grande em streaming, pacotes de 30, progresso e cancelar" +
             "\nmidia=foto/vídeo/documento com legenda, prévia, progresso e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
                         "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e bolinha verde só com o KONEX aberto em primeiro plano, offline fora dele; segundo plano, direto e relay não acendem; sem confirmação apaga em 45s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
             "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ligado, aviso escondido com o app aberto e mínimo silencioso com ele fechado, motor sem tela no boot/atualização/restart" : "desligado; só recebe com o app aberto") +
