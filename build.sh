@@ -15,7 +15,7 @@ javac -encoding UTF-8 -source 8 -target 8 -classpath "$AJAR:$APP/lib/zxing-core.
 (cd "$OUT/dex" && zip -q "$OUT/app-unsigned.apk" classes*.dex)
 "$BT/zipalign" -f 4 "$OUT/app-unsigned.apk" "$OUT/app-aligned.apk"
 eval "$(grep -E '^(KS|KS_PASS)=' "$HOME/workspace/android-build/corrida-samurai/build.sh")"
-APK="$HOME/workspace/your_files/KONEX v0.40-teste.apk"
+APK="$HOME/workspace/your_files/KONEX v0.41-teste.apk"
 "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --out "$APK" "$OUT/app-aligned.apk"
 "$BT/apksigner" verify --verbose --print-certs "$APK"
 "$BT/zipalign" -c 4 "$APK" && echo zipalign-ok

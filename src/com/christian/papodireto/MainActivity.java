@@ -166,6 +166,15 @@ public class MainActivity extends Activity {
     boolean chatNearBottom = true, chatComposerFocused; int chatScrollY, chatLastMsgCount, chatScrollGeneration;
     boolean chatKeyboardOpen, chatRefreshDeferred; int chatImeBottom; View chatOuterView;
     boolean restoreComposerKeyboard; String restoreComposerContactId;
+    // Teclado visível de verdade é diferente de campo focado: fechar o
+    // teclado (gesto/voltar) mantém o foco no campo. Antes a restauração
+    // tratava foco como teclado aberto e a atualização adiada, ao entrar
+    // no fechamento, reconstruía a conversa e puxava o teclado de volta.
+    // composerImeWanted só vale com o IME visível (insets) ou envio com
+    // ele aberto; imeRestoreGuardUntil cobre a queda do IME causada pela
+    // própria reconstrução (detach do campo antigo), que não é o usuário
+    // fechando o teclado.
+    boolean composerImeWanted; long imeRestoreGuardUntil; int imeRestoreGeneration;
     // Última configuração que muda o layout de verdade. Abrir/fechar o
     // teclado no tablet (Android 10) dispara onConfigurationChanged por
     // screenSize, mas orientação/colunas não mudam: reconstruir por isso
@@ -2083,8 +2092,14 @@ public class MainActivity extends Activity {
                         && decorHeight - visible.height() > Math.max(dp(120), decorHeight / 6);
                     if (open == chatKeyboardOpen) return;
                     chatKeyboardOpen = open;
-                    if (!open && chatRefreshDeferred) {
-                        chatRefreshDeferred = false; refresh();
+                    if (open) { if ("chat".equals(screen)) composerImeWanted = true; }
+                    else if (SystemClock.uptimeMillis() > imeRestoreGuardUntil) {
+                        // Fechamento pelo usuário: a atualização adiada pode
+                        // entrar, mas sem reabrir o teclado na reconstrução.
+                        composerImeWanted = false;
+                        if (chatRefreshDeferred) {
+                            chatRefreshDeferred = false; refresh();
+                        }
                     }
                 }});
             return;
@@ -2102,6 +2117,7 @@ public class MainActivity extends Activity {
                 }
                 chatImeBottom = ime.bottom;
                 chatKeyboardOpen = ime.bottom > dp(80);
+                if (chatKeyboardOpen && "chat".equals(screen)) composerImeWanted = true;
                 if ("chat".equals(screen) && chatScroll != null && wasNearBottom) {
                     final ScrollView sv = chatScroll;
                     sv.post(new Runnable() { public void run() {
@@ -2111,8 +2127,15 @@ public class MainActivity extends Activity {
                         }
                     }});
                 }
-                if (wasKeyboardOpen && !chatKeyboardOpen && chatRefreshDeferred) {
-                    chatRefreshDeferred = false; refresh();
+                if (wasKeyboardOpen && !chatKeyboardOpen
+                        && SystemClock.uptimeMillis() > imeRestoreGuardUntil) {
+                    // Fechamento pelo usuário (não a queda causada pela
+                    // reconstrução): entra a atualização adiada sem que a
+                    // reconstrução puxe o teclado de volta.
+                    composerImeWanted = false;
+                    if (chatRefreshDeferred) {
+                        chatRefreshDeferred = false; refresh();
+                    }
                 }
                 return insets;
             }
@@ -2658,6 +2681,7 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
     void showHome() {
+        composerImeWanted = false;
         stopSelecting();
         stopPlayback();
         screen = "home"; openChatId = null; statusView = null; presenceDots.clear(); homeTickViews.clear();
@@ -3417,8 +3441,13 @@ public class MainActivity extends Activity {
         // cursor aqui, o setContentView derrubava o IME no tablet e a
         // pessoa tinha que tocar no campo de novo a cada recarregamento.
         final boolean composerWasFocused = !freshOpen && !stickerPanelOpen && !recording
-            && (chatComposerFocused || chatKeyboardOpen
+            && (chatComposerFocused
                 || (composerFieldRef != null && composerFieldRef.hasFocus()));
+        // Só restaura o IME se ele estava visível (ou a reconstrução
+        // anterior ainda está restaurando): foco sozinho não reabre.
+        final boolean imeWasWanted = !freshOpen && !stickerPanelOpen && !recording
+            && (composerImeWanted || chatKeyboardOpen);
+        if (freshOpen) composerImeWanted = false;
         final int composerSelStart = composerFieldRef == null ? -1 : composerFieldRef.getSelectionStart();
         final int composerSelEnd = composerFieldRef == null ? -1 : composerFieldRef.getSelectionEnd();
         screen = "chat"; openChatId = cid; statusView = null;
@@ -4034,7 +4063,7 @@ public class MainActivity extends Activity {
         stickerBtn.addView(stickerIcon, stickerIconLp);
         stickerBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             stickerPanelOpen = !stickerPanelOpen;
-            if (stickerPanelOpen) { chatComposerFocused = false;
+            if (stickerPanelOpen) { chatComposerFocused = false; composerImeWanted = false;
                 android.view.inputmethod.InputMethodManager imm =
                     (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                 if (imm != null) imm.hideSoftInputFromWindow(v.getWindowToken(), 0); }
@@ -4188,9 +4217,9 @@ public class MainActivity extends Activity {
             // reconstrução derrubava foco/IME: o teclado sumia a cada
             // envio. Guarda que ele estava aberto pra reabrir no campo
             // novo, igual ao WhatsApp, e limpa o campo na hora.
-            if (chatKeyboardOpen || field.hasFocus()) {
+            if (chatKeyboardOpen || composerImeWanted) {
                 restoreComposerKeyboard = true; restoreComposerContactId = cid;
-                chatComposerFocused = true;
+                chatComposerFocused = true; composerImeWanted = true;
             }
             field.setText("");
             chatNearBottom = true;
@@ -4210,6 +4239,7 @@ public class MainActivity extends Activity {
                 // só o campo atual manda no estado.
                 if (v != composerFieldRef) return;
                 chatComposerFocused = hasFocus;
+                if (!hasFocus) composerImeWanted = false;
                 if (!hasFocus && chatRefreshDeferred && !chatKeyboardOpen) {
                     chatRefreshDeferred = false; refresh();
                 }
@@ -4217,22 +4247,40 @@ public class MainActivity extends Activity {
 
         setContentView(outer);
         boolean restoreKeyboardNow = !stickerPanelOpen
-            && ((restoreComposerKeyboard && cid.equals(restoreComposerContactId)) || composerWasFocused);
+            && ((restoreComposerKeyboard && cid.equals(restoreComposerContactId)) || imeWasWanted);
         restoreComposerKeyboard = false; restoreComposerContactId = null;
+        if (composerWasFocused || restoreKeyboardNow) {
+            // Foco/cursor voltam na hora, sem esperar: o atraso antigo
+            // (90ms + SHOW_IMPLICIT) às vezes perdia a janela do IME e o
+            // teclado ficava recolhido depois da atualização da tela.
+            chatComposerFocused = true;
+            field.requestFocus();
+            int len = field.getText().length();
+            int selStart = composerSelStart < 0 ? len : Math.min(composerSelStart, len);
+            int selEnd = composerSelEnd < 0 ? len : Math.min(composerSelEnd, len);
+            field.setSelection(Math.min(selStart, selEnd), Math.max(selStart, selEnd));
+        }
         if (restoreKeyboardNow) {
-            field.postDelayed(new Runnable() { public void run() {
+            composerImeWanted = true;
+            imeRestoreGuardUntil = SystemClock.uptimeMillis() + 700;
+            final int generation = ++imeRestoreGeneration;
+            final Runnable showIme = new Runnable() { public void run() {
+                if (generation != imeRestoreGeneration || !composerImeWanted) return;
                 if (!"chat".equals(screen) || composerFieldRef != field) return;
-                chatComposerFocused = true;
-                field.requestFocus();
-                int len = field.getText().length();
-                int selStart = composerSelStart < 0 ? len : Math.min(composerSelStart, len);
-                int selEnd = composerSelEnd < 0 ? len : Math.min(composerSelEnd, len);
-                field.setSelection(Math.min(selStart, selEnd), Math.max(selStart, selEnd));
+                if (!field.hasFocus()) field.requestFocus();
                 android.view.inputmethod.InputMethodManager imm =
                     (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (imm != null) imm.showSoftInput(field,
-                    android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-            } }, 90);
+                // Pedido explícito: o teclado estava aberto antes da
+                // reconstrução, não é abertura nova. SHOW_IMPLICIT podia
+                // ser recusado pelo sistema de forma intermitente.
+                if (imm != null) imm.showSoftInput(field, 0);
+            } };
+            field.post(showIme);
+            // Segunda tentativa só se o IME não voltou e o usuário não
+            // fechou o teclado nesse meio-tempo (composerImeWanted).
+            field.postDelayed(new Runnable() { public void run() {
+                if (!chatKeyboardOpen) showIme.run();
+            } }, 320);
         }
         if (goEnd) {
             // Abrir a conversa cai direto na mensagem mais recente, como
@@ -7620,7 +7668,7 @@ public class MainActivity extends Activity {
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
             "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com nova tentativa curta e registro nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) somente pelos 2 brokers mais rápidos pela latência medida para não congestionar o relay público, recebimento com prioridade para pacote pequeno, hello de rotina a cada 4min com foto até o contato confirmar o recebimento (profile-ack; quem não a possui solicita o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa, sem armazenamento; relay primeiro, direto oportunista" : "desativado nas configurações; somente conexão direta e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
-            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, nos ausentes, pela Noto Color Emoji CBDT incorporada, reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem para baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde com citação e para fora encaminha (balão próprio: esquerda responde, direita encaminha; balão do contato: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis como texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato somente localmente, digitando" +
+            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, nos ausentes, pela Noto Color Emoji CBDT incorporada, reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem para baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde com citação e para fora encaminha (balão próprio: esquerda responde, direita encaminha; balão do contato: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa (foco/cursor restaurados na hora e IME restaurado com nova tentativa; fechar o teclado não é desfeito pela atualização adiada nem por mensagem nova, foco sozinho não reabre o teclado, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis como texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato somente localmente, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
             "\nnavegacao=contatos/mensagens analisados e mantidos em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa aparece primeiro como imagem estática e depois animada, com plano B síncrono para nunca ficar quadrado preto, pedaços de mídia recebidos são conferidos por índice/posição/tamanho (duplicado e fora de ordem não corrompem o arquivo), ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela" +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
