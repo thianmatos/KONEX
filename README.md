@@ -10,7 +10,7 @@ By @thianmatos
 
 ## Como funciona hoje (em teste)
 
-- **Relay e conexão direta:** em redes diferentes, a mensagem criptografada é repassada por relays públicos e gratuitos (HiveMQ, EMQX, ConnectMQ e Mosquitto), que não leem nem armazenam o conteúdo. Na mesma rede, a conexão direta entre aparelhos pode ser utilizada.
+- **Relay e conexão direta:** em redes diferentes, a mensagem criptografada é repassada por relays públicos e gratuitos (HiveMQ, EMQX, ConnectMQ e Mosquitto), que não leem nem armazenam o conteúdo. O aplicativo mede a latência e o congestionamento de cada relay e intercala os caminhos menos lentos, evitando temporariamente os congestionados. Na mesma rede, a conexão direta entre aparelhos pode ser utilizada.
 - **Sem conta:** não há cadastro. Na primeira abertura, cada pessoa informa o próprio nome de perfil; nenhum nome vem preenchido. A identidade é a chave gerada no aparelho. Se o aplicativo for desinstalado ou os dados forem apagados, a chave muda.
 - **Recursos:** confirmações de enviada/entregue/visualizada, responder e encaminhar deslizando, reações (o botão "Mais" abre todos os emojis por categorias), editar/apagar, áudio com trava, figurinhas (importação de `.webp` e pacotes `.zip`), foto/vídeo/documento, notificações com foto de quem enviou e presença online somente com o aplicativo aberto.
 - **Atualização pelo GitHub:** o aplicativo verifica novas versões neste repositório 2 vezes ao dia e notifica. Também é possível verificar manualmente no último botão da aba de perfil/configurações. O download e a instalação são feitos dentro do próprio aplicativo.

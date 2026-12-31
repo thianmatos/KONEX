@@ -54,8 +54,66 @@ final class Relay {
         private final Set<String> subscribed = ConcurrentHashMap.newKeySet();
         private volatile long lastWrite, lastRead;
         // Latência média (EMA) do PUBACK neste broker; -1 = ainda não
-        // medida. Serve pra mandar presença/digitando pelos mais rápidos.
+        // medida. A pontuação de rotação combina essa latência com
+        // PUBACKs pendentes, falhas recentes e idade da medida: um
+        // broker rápido há um minuto pode estar congestionado agora, e
+        // um broker fora da rotação precisa ser sondado de vez em quando
+        // para a medida não ficar velha para sempre.
         volatile long latencyMs = -1;
+        volatile long lastAckAt, lastSelectedAt, lastFailureAt;
+        volatile long penaltyMs;
+
+        void markSelected(long now) { lastSelectedAt = now; }
+
+        void markFailure(long addMs) {
+            penaltyMs = Math.min(6000, penaltyMs + addMs);
+            lastFailureAt = System.currentTimeMillis();
+        }
+
+        int pendingAcks() { return ackSentAt.size(); }
+
+        long oldestPendingAgeMs(long now) {
+            long oldest = 0;
+            for (Long sentAt : ackSentAt.values()) oldest = Math.max(oldest, now - sentAt);
+            return oldest;
+        }
+
+        long effectivePenaltyMs(long now) {
+            if (penaltyMs <= 0 || lastFailureAt <= 0) return 0;
+            long age = now - lastFailureAt;
+            if (age > 120000) return 0;
+            if (age > 60000) return penaltyMs / 4;
+            if (age > 30000) return penaltyMs / 2;
+            return penaltyMs;
+        }
+
+        /**
+         * Menor é melhor. Não é só a latência média: fila de PUBACK e
+         * falha recente empurram o broker para o fim da rotação, medida
+         * velha perde confiança e quem está há muito tempo sem ser
+         * escolhido ganha um pequeno bônus de exploração para voltar a
+         * ser medido como caminho redundante.
+         */
+        long scoreMs(long now) {
+            if (!connected) return Long.MAX_VALUE / 4;
+            long score = latencyMs < 0 ? 900 : latencyMs;
+            int pending = pendingAcks();
+            score += Math.min(3000, pending * 180L);
+            long oldest = oldestPendingAgeMs(now);
+            if (oldest > 1000) score += Math.min(4000, (oldest - 1000) / 2);
+            score += effectivePenaltyMs(now);
+            if (lastAckAt <= 0) score += 150;
+            else {
+                long ackAge = now - lastAckAt;
+                if (ackAge > 20000) score += Math.min(1200, (ackAge - 20000) / 50);
+            }
+            if (lastSelectedAt <= 0) score -= 200;
+            else {
+                long selectedAge = now - lastSelectedAt;
+                if (selectedAge > 45000) score -= Math.min(350, (selectedAge - 45000) / 200);
+            }
+            return Math.max(50, score);
+        }
         private Thread reader, pinger;
         // Quem trata a mensagem publica a confirmação (ack/visualizado)
         // de volta pelo mesmo relay. Se isso rodasse na thread leitora,
@@ -161,12 +219,16 @@ final class Relay {
             payload.write(data);
             if (qos > 0) ackSentAt.put(id, System.currentTimeMillis());
             try { sendPacket(0x30 | (qos << 1), payload.toByteArray()); }
-            catch (IOException e) { if (qos > 0) ackSentAt.remove(id); throw e; }
+            catch (IOException e) {
+                if (qos > 0) ackSentAt.remove(id);
+                markFailure(1500);
+                throw e;
+            }
             if (!waitAck || qos == 0) return;
             long deadline = System.currentTimeMillis() + 10000;
             while (ackSentAt.containsKey(id)) {
-                if (!connected) throw new IOException("relay desconectado durante a publicação");
-                if (System.currentTimeMillis() > deadline) throw new IOException("relay não confirmou o pacote");
+                if (!connected) { markFailure(1500); throw new IOException("relay desconectado durante a publicação"); }
+                if (System.currentTimeMillis() > deadline) { markFailure(2500); throw new IOException("relay não confirmou o pacote"); }
                 try { Thread.sleep(10); } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new IOException("publicação interrompida");
@@ -215,8 +277,13 @@ final class Relay {
                             int pid = ((p[0] & 0xFF) << 8) | (p[1] & 0xFF);
                             Long sentAt = ackSentAt.remove(pid);
                             if (sentAt != null) {
-                                long sample = Math.max(1, System.currentTimeMillis() - sentAt);
-                                latencyMs = latencyMs < 0 ? sample : (latencyMs * 3 + sample) / 4;
+                                long now = System.currentTimeMillis();
+                                long sample = Math.max(1, now - sentAt);
+                                // Peso maior na amostra nova: congestionamento
+                                // atual precisa aparecer rápido na rotação.
+                                latencyMs = latencyMs < 0 ? sample : (latencyMs * 2 + sample) / 3;
+                                lastAckAt = now;
+                                penaltyMs /= 2;
                             }
                         }
                     }

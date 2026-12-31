@@ -197,6 +197,7 @@ public class MainActivity extends Activity {
     static class Conn { Socket socket; BufferedWriter out; byte[] secret; String id; }
     interface PlainSender { void send(JSONObject plain) throws Exception; }
     final Map<String, Relay.Client> relayClients = new ConcurrentHashMap<String, Relay.Client>();
+    final AtomicLong relaySelectionSeq = new AtomicLong(0);
     final Map<String, String> relayTopics = new ConcurrentHashMap<String, String>();
     final Map<String, String> relayTopicCache = new ConcurrentHashMap<String, String>();
     final Set<String> relaySeenIds = Collections.synchronizedSet(new LinkedHashSet<String>());
@@ -262,6 +263,7 @@ public class MainActivity extends Activity {
             drafts.putAll(previous.drafts);
             typingUntil.putAll(previous.typingUntil);
             relayClients.putAll(previous.relayClients);
+            relaySelectionSeq.set(previous.relaySelectionSeq.get());
             relayTopics.putAll(previous.relayTopics);
             relayTopicCache.putAll(previous.relayTopicCache);
             synchronized (previous.relaySeenIds) { relaySeenIds.addAll(previous.relaySeenIds); }
@@ -1541,14 +1543,82 @@ public class MainActivity extends Activity {
         }});
     }
     /**
+     * Escolhe os relays de um pacote pela pontuação viva de cada broker
+     * (latência do PUBACK + fila pendente + falha recente + idade da
+     * medida). O caminho principal é sempre o melhor pontuado; o
+     * caminho redundante intercala entre os brokers próximos dele, em
+     * vez de repetir sempre o mesmo segundo colocado e congestionar os
+     * mesmos dois. De vez em quando o redundante é o broker há mais
+     * tempo sem uso (sondagem), para a medida dele não ficar velha e ele
+     * poder voltar à rotação se tiver melhorado. Quem recebe descarta
+     * a duplicata pelo _rid; o primeiro caminho que entregar vale.
+     */
+    List<Relay.Client> selectRelayTargets(List<Relay.Client> candidates, int wanted,
+                                          String preferredLabel) {
+        final long now = System.currentTimeMillis();
+        final Map<Relay.Client, Long> scores = new IdentityHashMap<Relay.Client, Long>();
+        for (Relay.Client client : candidates) {
+            long score = client.scoreMs(now);
+            // O broker onde o contato foi visto por último tem uma
+            // pequena preferência na mídia, sem vencer um broker muito
+            // menos congestionado.
+            if (preferredLabel != null && preferredLabel.equals(client.broker.label))
+                score = Math.max(50, score - 200);
+            scores.put(client, score);
+        }
+        Collections.sort(candidates, new Comparator<Relay.Client>() {
+            public int compare(Relay.Client a, Relay.Client b) {
+                long sa = scores.get(a), sb = scores.get(b);
+                return sa < sb ? -1 : sa > sb ? 1 : 0;
+            }
+        });
+        List<Relay.Client> chosen = new ArrayList<Relay.Client>();
+        if (candidates.isEmpty()) return chosen;
+        long seq = relaySelectionSeq.incrementAndGet();
+        long best = scores.get(candidates.get(0));
+        long nearLimit = Math.max(best + 700, best * 22 / 10);
+        if (wanted <= 1) {
+            List<Relay.Client> near = new ArrayList<Relay.Client>();
+            for (Relay.Client client : candidates)
+                if (scores.get(client) <= Math.max(best + 350, best * 16 / 10)) near.add(client);
+            chosen.add(near.get((int) ((seq - 1) % near.size())));
+        } else {
+            chosen.add(candidates.get(0));
+            List<Relay.Client> rest = new ArrayList<Relay.Client>(
+                    candidates.subList(1, candidates.size()));
+            while (chosen.size() < Math.min(wanted, candidates.size()) && !rest.isEmpty()) {
+                Relay.Client pick = null;
+                boolean probeTurn = wanted >= 3 ? seq % 4 == 0 : seq % 8 == 0;
+                if (probeTurn && chosen.size() == wanted - 1) {
+                    // Sondagem: o redundante é quem está há mais tempo
+                    // sem uso, desde que não esteja fortemente penalizado.
+                    for (Relay.Client client : rest) {
+                        if (scores.get(client) >= 6000) continue;
+                        if (pick == null || client.lastSelectedAt < pick.lastSelectedAt) pick = client;
+                    }
+                }
+                if (pick == null) {
+                    List<Relay.Client> near = new ArrayList<Relay.Client>();
+                    for (Relay.Client client : rest)
+                        if (scores.get(client) <= nearLimit) near.add(client);
+                    pick = near.isEmpty() ? rest.get(0)
+                            : near.get((int) ((seq - 1) % near.size()));
+                }
+                chosen.add(pick);
+                rest.remove(pick);
+            }
+        }
+        for (Relay.Client client : chosen) client.markSelected(now);
+        return chosen;
+    }
+
+    /**
      * Publica o pacote já criptografado com a chave do contato.
-     * Texto e controle (ack, visualizado, reações...) vão por TODOS os
-     * relays conectados: são pacotes pequenos e quem recebe descarta a
-     * duplicata pelo _rid. Antes iam só pelo relay onde o contato foi
-     * visto por último; se aquele caminho estivesse morto do outro lado,
-     * a confirmação se perdia e o status ficava em "enviada" num sentido
-     * só. Só os pedaços de mídia usam o relay preferido, pra não
-     * multiplicar arquivo grande em relay público gratuito.
+     * Texto e controle vão por dois relays escolhidos pela rotação por
+     * latência/congestionamento; presença urgente usa três. Antes tudo
+     * saía quadruplicado e o relay público congestionava durante a
+     * conversa. Pedaço de mídia usa um relay só, o melhor pontuado no
+     * momento, para não multiplicar arquivo grande em relay gratuito.
      * Retorna quantos relays aceitaram; lança se nenhum aceitou.
      */
     int relayPublish(String contactId, JSONObject plain, boolean allBrokers) throws Exception {
@@ -1564,42 +1634,24 @@ public class MainActivity extends Activity {
         copy.put("_ts", System.currentTimeMillis());
         JSONObject env = encryptEnvelope(secretFor(c.optString("pub")), copy);
         byte[] payload = env.toString().getBytes("UTF-8");
-        List<Relay.Client> targets = new ArrayList<Relay.Client>();
+        List<Relay.Client> candidates = new ArrayList<Relay.Client>();
         String kind = plain.optString("kind");
         boolean mediaChunk = kind.startsWith("file-");
-        if (!allBrokers && mediaChunk) {
-            Relay.Client preferred = relayClients.get(c.optString("relayBroker"));
-            if (preferred != null && preferred.connected
-                    && System.currentTimeMillis() - c.optLong("lastRelay") < 5L * 60 * 1000) targets.add(preferred);
+        for (Relay.Broker b : Relay.BROKERS) {
+            Relay.Client client = relayClients.get(b.label);
+            if (client != null && client.connected) candidates.add(client);
         }
-        if (targets.isEmpty()) {
-            for (Relay.Broker b : Relay.BROKERS) {
-                Relay.Client client = relayClients.get(b.label);
-                if (client != null && client.connected) targets.add(client);
-            }
-            // Mais rápido primeiro, pela latência medida do PUBACK
-            // (broker sem medida entra no meio pra ser explorado).
-            Collections.sort(targets, new Comparator<Relay.Client>() {
-                public int compare(Relay.Client a, Relay.Client b) {
-                    long la = a.latencyMs < 0 ? 1500 : a.latencyMs;
-                    long lb = b.latencyMs < 0 ? 1500 : b.latencyMs;
-                    return la < lb ? -1 : la > lb ? 1 : 0;
-                }
-            });
-            boolean urgentPresence = "presence".equals(kind) && plain.optBoolean("presenceUrgent");
-            // Pacote pequeno vai só pelos 2 brokers mais rápidos, exceto
-            // presença urgente (abrir/fechar): ela vai por todos, porque
-            // online atrasado era justamente o sintoma relatado.
-            // Antes tudo (mensagem, entregue, visualizado e as
-            // confirmações deles) saía quadruplicado nos 4 relays: uma
-            // mensagem virava ~20 pacotes, o relay público começava a
-            // atrasar/limitar e o atraso piorava com o tempo de conversa.
-            // Dois caminhos independentes mantêm a redundância; o
-            // reenvio por falta de ack cobre o caminho que morrer.
-            // Mídia continua no broker preferido (um só).
-            if (!urgentPresence && targets.size() > 2)
-                targets = new ArrayList<Relay.Client>(targets.subList(0, 2));
-        }
+        boolean urgentPresence = "presence".equals(kind) && plain.optBoolean("presenceUrgent");
+        // Mensagem/controle: 2 caminhos (principal mais rápido +
+        // redundante intercalado). Presença urgente: 3 caminhos, sem
+        // incluir o broker mais congestionado. Digitando é descartável
+        // e mídia é grande: 1 caminho, intercalando entre os próximos
+        // do melhor para espalhar a carga.
+        int wanted = urgentPresence ? 3 : (mediaChunk || "typing".equals(kind)) ? 1 : 2;
+        String preferredLabel = mediaChunk
+                && System.currentTimeMillis() - c.optLong("lastRelay") < 5L * 60 * 1000
+                ? c.optString("relayBroker") : null;
+        List<Relay.Client> targets = selectRelayTargets(candidates, wanted, preferredLabel);
         final boolean waitAck = mediaChunk;
         // Digitando é descartável (QoS 0). Presença vai QoS 1: QoS 0
         // perdia justamente o pacote de online em relay público.
@@ -3066,7 +3118,7 @@ public class MainActivity extends Activity {
         root.addView(privacy);
 
         LinearLayout relay = card(); relay.addView(text("Relay e conexão direta", 18, FG, true));
-        relay.addView(text("Em redes diferentes, as mensagens criptografadas de ponta a ponta são repassadas por relays públicos e gratuitos (HiveMQ, EMQX, ConnectMQ e Mosquitto), sem conta. O relay não lê nem armazena o conteúdo. As conexões com os relays permanecem abertas em paralelo. A conexão direta entre aparelhos é tentada em segundo plano, sem atrasar o envio, e é usada para mídia grande e quando não há relay. Se o contato estiver offline, a mensagem permanece na fila neste aparelho. Estado: " + relayStatus + ".", 14, MUT, false));
+        relay.addView(text("Em redes diferentes, as mensagens criptografadas de ponta a ponta são repassadas por relays públicos e gratuitos (HiveMQ, EMQX, ConnectMQ e Mosquitto), sem conta. O relay não lê nem armazena o conteúdo. As conexões com os relays permanecem abertas em paralelo e o aplicativo mede a latência e o congestionamento de cada um, intercalando os caminhos menos lentos e evitando temporariamente os congestionados. A conexão direta entre aparelhos é tentada em segundo plano, sem atrasar o envio, e é usada para mídia grande e quando não há relay. Se o contato estiver offline, a mensagem permanece na fila neste aparelho. Estado: " + relayStatus + ".", 14, MUT, false));
         Button diag = button("Copiar diagnóstico", false); diag.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { copy("diagnóstico", diagnostic()); toast("Diagnóstico copiado"); } }); relay.addView(diag);
         root.addView(relay);
         // Último botão da aba de perfil: buscar atualização no GitHub.
@@ -7829,7 +7881,10 @@ public class MainActivity extends Activity {
             if (sb.length() > 0) sb.append(" ");
             sb.append(b.label).append("=");
             if (cl == null || !cl.connected) sb.append("desconectado");
-            else sb.append(cl.latencyMs < 0 ? "sem-medida" : cl.latencyMs + "ms");
+            else sb.append(cl.latencyMs < 0 ? "sem-medida" : cl.latencyMs + "ms")
+                    .append("/pontos").append(cl.scoreMs(System.currentTimeMillis()))
+                    .append("/pend").append(cl.pendingAcks())
+                    .append("/pen").append(cl.effectivePenaltyMs(System.currentTimeMillis()));
         }
         return sb.toString();
     }
@@ -7848,7 +7903,7 @@ public class MainActivity extends Activity {
     String diagnostic() {
         return "KONEX " + version() + "\naba=" + tab + "\nidentidade=" + prettyId(myId) + "\ndireto=" + localIp() + ":" + PORT +
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
-            "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com nova tentativa curta e registro nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) somente pelos 2 brokers mais rápidos pela latência medida para não congestionar o relay público, recebimento com prioridade para pacote pequeno, hello de rotina a cada 4min com foto até o contato confirmar o recebimento (profile-ack; quem não a possui solicita o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa, sem armazenamento; relay primeiro, direto oportunista" : "desativado nas configurações; somente conexão direta e fila local") +
+            "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com nova tentativa curta e registro nas mensagens, rotação de relays por pontuação viva (latência do PUBACK, fila de confirmações pendentes, falha recente e idade da medida): mensagem/controle pelo broker principal mais rápido e um redundante intercalado entre os próximos, com sondagem periódica do broker há mais tempo sem uso; presença urgente pelos 3 melhores pontuados; digitando e pedaço de mídia por 1 broker intercalado entre os próximos do melhor; broker congestionado sai da rotação até a penalidade expirar, recebimento com prioridade para pacote pequeno, hello de rotina a cada 4min com foto até o contato confirmar o recebimento (profile-ack; quem não a possui solicita o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa, sem armazenamento; relay primeiro, direto oportunista" : "desativado nas configurações; somente conexão direta e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
             "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, nos ausentes, pela Noto Color Emoji CBDT incorporada, reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem para baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde com citação e para fora encaminha (balão próprio: esquerda responde, direita encaminha; balão do contato: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa (foco/cursor restaurados na hora e IME restaurado com nova tentativa; fechar o teclado não é desfeito pela atualização adiada nem por mensagem nova, foco sozinho não reabre o teclado, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis como texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato somente localmente, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
@@ -7858,7 +7913,7 @@ public class MainActivity extends Activity {
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (anteriormente 22050Hz/32kbps)" +
             "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar em uma figurinha da conversa abre balão compacto ancorado para salvar nos favoritos, encaminhar ou responder; importação de .webp e de .zip grande em streaming, pacotes de 30, progresso e cancelar" +
             "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso real (arquivo completo no aparelho remove o indicador de carregamento e exibe a miniatura no local, mesmo com o teclado aberto) e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
-                        "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e indicador verde somente com o KONEX aberto em primeiro plano, offline fora de primeiro plano; segundo plano, conexão direta e relay não ativam o indicador; presença em memória atualizada por qualquer pacote válido, leitura na conversa prova online, presença urgente QoS 1 por todos os relays, heartbeat 12s, sem confirmação o estado expira em 35s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
+                        "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+3 relays melhor pontuados, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e indicador verde somente com o KONEX aberto em primeiro plano, offline fora de primeiro plano; segundo plano, conexão direta e relay não ativam o indicador; presença em memória atualizada por qualquer pacote válido, leitura na conversa prova online, presença urgente QoS 1 pelos 3 relays melhor pontuados na rotação, heartbeat 12s, sem confirmação o estado expira em 35s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
             "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ativado, aviso oculto com o aplicativo aberto e mínimo silencioso com o aplicativo fechado, processo sem interface na inicialização do aparelho, após atualização e em reinícios" : "desativado; recebimento somente com o aplicativo aberto") +
             "\nnotificações=" + (notifOn() ? "ligadas" : "desligadas") +
             " nome=" + notifNameOn() + " prévia=" + notifPreviewOn() + " foto=" + notifPhotoOn() +
