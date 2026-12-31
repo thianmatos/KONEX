@@ -3653,7 +3653,13 @@ public class MainActivity extends Activity {
                 // pode mentir mostrando download de arquivo pronto.
                 boolean fileComplete = mediaFile.exists()
                     && (m.optLong("size") <= 0 || mediaFile.length() >= m.optLong("size"));
-                boolean ready = fileComplete && !"cancelada".equals(m.optString("status"));
+                // O arquivo final só existe depois do fim da transferência
+                // (durante o recebimento ele é ".part"): se ele está no
+                // aparelho, a figurinha/mídia deve ser mostrada mesmo que
+                // o tamanho registrado divirja, senão fica um quadrado
+                // preto sem progresso e sem imagem.
+                boolean ready = mediaFile.exists() && mediaFile.length() > 0
+                    && !"cancelada".equals(m.optString("status"));
                 FrameLayout mediaFrame = new FrameLayout(this);
                 if ("voice".equals(msgType)) {
                     LinearLayout voiceRow = new LinearLayout(this); voiceRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -4690,6 +4696,7 @@ public class MainActivity extends Activity {
                 }
                 JSONObject chunk = new JSONObject();
                 chunk.put("kind", "file-chunk"); chunk.put("id", msgId); chunk.put("index", index++);
+                chunk.put("offset", sent);
                 chunk.put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP));
                 sender.send(chunk);
                 if (viaRelay) { try { Thread.sleep(25); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); } }
@@ -4772,6 +4779,8 @@ public class MainActivity extends Activity {
             addMessage(contactId, stored);
             cancelledTransfers.remove(m.optString("id"));
             receivingBytes.put(m.optString("id"), 0L);
+            receivingChunks.put(m.optString("id"),
+                Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>()));
             File part = new File(mediaDir(), m.optString("id") + "." + stored.optString("ext") + ".part");
             FileOutputStream out = new FileOutputStream(part, false); out.close();
             typingUntil.remove(contactId);
@@ -4783,11 +4792,27 @@ public class MainActivity extends Activity {
         if (cancelledTransfers.contains(msgId)) return;
         JSONObject stored = findMessage(contactId, msgId);
         if (stored == null) return;
+        // Pedaço repetido (dois caminhos ou reenvio) não entra de novo:
+        // anexar duplicado corrompia o arquivo recebido.
+        Set<Integer> seen = receivingChunks.get(msgId);
+        if (seen == null) {
+            seen = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
+            receivingChunks.put(msgId, seen);
+        }
+        if (m.has("index") && !seen.add(m.optInt("index"))) return;
         try {
             byte[] data = Base64.decode(m.optString("data"), Base64.NO_WRAP);
             File part = new File(mediaDir(), msgId + "." + stored.optString("ext", "bin") + ".part");
-            FileOutputStream out = new FileOutputStream(part, true);
-            out.write(data); out.close();
+            if (m.has("offset")) {
+                // Grava na posição certa: pedaço fora de ordem entre
+                // relays não embaralha o arquivo.
+                java.io.RandomAccessFile raf = new java.io.RandomAccessFile(part, "rw");
+                raf.seek(Math.max(0, m.optLong("offset")));
+                raf.write(data); raf.close();
+            } else {
+                FileOutputStream out = new FileOutputStream(part, true);
+                out.write(data); out.close();
+            }
             Long got = receivingBytes.get(msgId);
             long total = (got == null ? 0 : got) + data.length;
             receivingBytes.put(msgId, total);
@@ -4802,11 +4827,22 @@ public class MainActivity extends Activity {
         if (stored == null || cancelledTransfers.contains(msgId)) return;
         try {
             File part = new File(mediaDir(), msgId + "." + stored.optString("ext", "bin") + ".part");
+            long expected = stored.optLong("size");
+            Long gotBytes = receivingBytes.get(msgId);
+            // Fim chegou mas faltam pedaços: não confirma recebimento,
+            // para o remetente reenviar em vez de ficar um arquivo
+            // truncado que não abre (quadrado preto na conversa).
+            if (expected > 0 && gotBytes != null && gotBytes < expected) return;
+            if (expected > 0 && part.length() > expected) {
+                java.io.RandomAccessFile raf = new java.io.RandomAccessFile(part, "rw");
+                raf.setLength(expected); raf.close();
+            }
             File dest = messageFile(stored);
             if (dest.exists()) dest.delete();
             if (!part.renameTo(dest)) copyFile(part, dest);
             if (part.exists()) part.delete();
             receivingBytes.remove(msgId);
+            receivingChunks.remove(msgId);
             boolean open = contactId.equals(openChatId) && "chat".equals(screen);
             updateMessage(contactId, msgId, new MsgEdit() { public void apply(JSONObject mm) throws Exception {
                 mm.put("status", "recebida"); mm.put("progress", 100); if (open) mm.put("read", true); } });
@@ -5177,44 +5213,57 @@ public class MainActivity extends Activity {
             return b;
         } catch (Exception e) { return null; }
     }
+    android.graphics.drawable.Drawable decodeStickerDrawable(File f) {
+        if (Build.VERSION.SDK_INT < 28) return null;
+        try {
+            return android.graphics.ImageDecoder.decodeDrawable(
+                android.graphics.ImageDecoder.createSource(f),
+                new android.graphics.ImageDecoder.OnHeaderDecodedListener() {
+                    public void onHeaderDecoded(android.graphics.ImageDecoder decoder,
+                            android.graphics.ImageDecoder.ImageInfo info, android.graphics.ImageDecoder.Source source) {
+                        decoder.setTargetSize(384, 384);
+                    } });
+        } catch (Exception ignored) { return null; }
+    }
+    void applyStickerDrawable(ImageView view, android.graphics.drawable.Drawable d) {
+        view.setBackground(null);
+        view.setImageDrawable(d);
+        if (d instanceof android.graphics.drawable.AnimatedImageDrawable)
+            ((android.graphics.drawable.AnimatedImageDrawable) d).start();
+    }
     void setStickerImage(final ImageView view, final File f) {
         // Decodificar figurinha (animada inclusive) na thread da tela
         // travava abrir/voltar pra conversa com várias figurinhas.
-        // Agora decodifica fora e entra no lugar; o token no tag evita
-        // uma decodificação velha cair numa view já trocada.
+        // Decodifica fora e entra no lugar; o token no tag evita uma
+        // decodificação velha cair numa view já trocada. A imagem
+        // estática entra primeiro (a figurinha aparece mesmo se a
+        // animada falhar) e um plano B síncrono garante que nenhum
+        // quadrado preto fique esperando a fila de decodificação.
         final String token = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length();
         view.setTag(token);
-        if (view.getDrawable() == null) view.setBackground(round(CARD2, 18, LINE));
+        String cacheKey = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length() + "|256";
+        Bitmap cached = fileBitmapCache.get(cacheKey);
+        if (cached != null) { view.setBackground(null); view.setImageBitmap(cached); }
+        else if (view.getDrawable() == null) view.setBackground(round(CARD2, 18, LINE));
         stickerThumbPool.execute(new Runnable() { public void run() {
-            android.graphics.drawable.Drawable decoded = null;
-            Bitmap bitmap = null;
-            if (Build.VERSION.SDK_INT >= 28) {
-                try {
-                    decoded = android.graphics.ImageDecoder.decodeDrawable(
-                        android.graphics.ImageDecoder.createSource(f),
-                        new android.graphics.ImageDecoder.OnHeaderDecodedListener() {
-                            public void onHeaderDecoded(android.graphics.ImageDecoder decoder,
-                                    android.graphics.ImageDecoder.ImageInfo info, android.graphics.ImageDecoder.Source source) {
-                                decoder.setTargetSize(384, 384);
-                            } });
-                } catch (Exception ignored) {}
-            }
-            if (decoded == null) bitmap = stickerBitmap(f, 256);
-            final android.graphics.drawable.Drawable d = decoded;
-            final Bitmap b = bitmap;
-            runOnUiThread(new Runnable() { public void run() {
-                if (!token.equals(view.getTag())) return;
-                if (d != null) {
-                    view.setBackground(null);
-                    view.setImageDrawable(d);
-                    if (d instanceof android.graphics.drawable.AnimatedImageDrawable)
-                        ((android.graphics.drawable.AnimatedImageDrawable) d).start();
-                } else if (b != null) {
-                    view.setBackground(null);
-                    view.setImageBitmap(b);
+            final Bitmap b = stickerBitmap(f, 256);
+            if (b != null) runOnUiThread(new Runnable() { public void run() {
+                if (token.equals(view.getTag()) && view.getDrawable() == null) {
+                    view.setBackground(null); view.setImageBitmap(b);
                 }
             }});
+            final android.graphics.drawable.Drawable d = decodeStickerDrawable(f);
+            if (d != null) runOnUiThread(new Runnable() { public void run() {
+                if (token.equals(view.getTag())) applyStickerDrawable(view, d);
+            }});
         }});
+        uiHandler.postDelayed(new Runnable() { public void run() {
+            if (!token.equals(view.getTag()) || view.getDrawable() != null) return;
+            android.graphics.drawable.Drawable d = decodeStickerDrawable(f);
+            if (d != null) { applyStickerDrawable(view, d); return; }
+            Bitmap b = stickerBitmap(f, 256);
+            if (b != null) { view.setBackground(null); view.setImageBitmap(b); }
+        }}, 1200);
     }
     // Miniaturas do painel: grade virtualizada (GridView recicla as
     // células), decodificação fora da thread da tela, primeiro quadro
@@ -6591,6 +6640,10 @@ public class MainActivity extends Activity {
     WaveView playWaveView; TextView playTimeView, playSpeedView; Runnable playTick;
     final Set<String> cancelledTransfers = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     final Map<String, Long> receivingBytes = new ConcurrentHashMap<String, Long>();
+    // Índices de pedaços já gravados por transferência: o mesmo pedaço
+    // pode chegar duas vezes (relay + direto, reenvio) e anexar de novo
+    // corrompia o arquivo (figurinha virava quadrado preto).
+    final Map<String, Set<Integer>> receivingChunks = new ConcurrentHashMap<String, Set<Integer>>();
     final Map<String, ProgressRing> progressViews = new HashMap<String, ProgressRing>();
     final Map<String, TextView> progressLabels = new HashMap<String, TextView>();
     // Anel de transferência e miniatura por mensagem: quando o arquivo
@@ -7569,7 +7622,7 @@ public class MainActivity extends Activity {
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
             "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, nos ausentes, pela Noto Color Emoji CBDT incorporada, reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem para baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde com citação e para fora encaminha (balão próprio: esquerda responde, direita encaminha; balão do contato: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis como texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato somente localmente, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
-            "\nnavegacao=contatos/mensagens analisados e mantidos em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa é decodificada fora da thread da interface e inserida no local, ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela" +
+            "\nnavegacao=contatos/mensagens analisados e mantidos em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa aparece primeiro como imagem estática e depois animada, com plano B síncrono para nunca ficar quadrado preto, pedaços de mídia recebidos são conferidos por índice/posição/tamanho (duplicado e fora de ordem não corrompem o arquivo), ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela" +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (anteriormente 22050Hz/32kbps)" +
