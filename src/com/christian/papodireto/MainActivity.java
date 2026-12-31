@@ -4027,7 +4027,7 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams clipLp = new FrameLayout.LayoutParams(dp(24), dp(24)); clipLp.gravity = Gravity.CENTER;
         attachBtn.addView(clipIcon, clipLp);
         attachBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            JSONObject cc = contact(cid); if (cc != null) attachMenu(cc); } });
+            JSONObject cc = contact(cid); if (cc != null) attachMenu(cc, v); } });
         LinearLayout.LayoutParams attachLp = new LinearLayout.LayoutParams(dp(48), dp(48));
         attachLp.setMargins(0, 0, dp(6), dp(2));
         attachBtnView = attachBtn;
@@ -5805,20 +5805,50 @@ public class MainActivity extends Activity {
             } catch (Exception e) { toast("Não consegui salvar"); }
         }});
     }
-    void attachMenu(final JSONObject c) {
+    // Seletor de anexo: balão compacto ancorado no botão do clipe,
+    // abrindo pra cima dele, igual aos outros menus do app. Sem janela
+    // grande central com título/Cancelar: tocar fora (ou voltar) fecha.
+    // Vale no celular e na coluna de conversa do tablet.
+    void attachMenu(final JSONObject c, View anchor) {
+        if (c == null || anchor == null) return;
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
-        final AlertDialog d = houseDialog("Anexar", body);
+        body.setBackground(round(CARD, 20, LINE));
+        body.setPadding(dp(6), dp(6), dp(6), dp(6));
+        if (Build.VERSION.SDK_INT >= 21) body.setElevation(dp(12));
+        int width = Math.min(dp(240), Math.max(dp(200), windowWidthPx() - dp(24)));
+        final PopupWindow popup = new PopupWindow(body, width,
+            WindowManager.LayoutParams.WRAP_CONTENT, true);
+        popup.setOutsideTouchable(true);
+        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        popup.setAnimationStyle(android.R.style.Animation_Dialog);
         String[][] options = {{"Foto", "photo"}, {"Vídeo", "video"}, {"Documento", "document"}};
-        for (final String[] option : options) {
-            Button b = button(option[0], false);
-            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-                d.dismiss(); pickMedia(option[1]); } });
-            body.addView(b);
+        for (int i = 0; i < options.length; i++) {
+            final String[] option = options[i];
+            Button row = new Button(this);
+            row.setText(option[0]); row.setAllCaps(false); row.setTextSize(15);
+            row.setTextColor(FG); row.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            row.setBackgroundColor(Color.TRANSPARENT);
+            row.setMinHeight(dp(48)); row.setMinimumHeight(dp(48));
+            row.setPadding(dp(14), dp(6), dp(14), dp(6));
+            row.setSingleLine(true); row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                popup.dismiss(); pickMedia(option[1]); } });
+            body.addView(row, new LinearLayout.LayoutParams(-1, dp(48)));
+            if (i < options.length - 1) {
+                View divider = new View(this); divider.setBackgroundColor(LINE);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, dp(1));
+                dlp.setMargins(dp(14), 0, dp(14), 0);
+                body.addView(divider, dlp);
+            }
         }
-        Button cancel = button("Cancelar", false);
-        cancel.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); } });
-        body.addView(cancel);
-        d.show();
+        body.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int height = body.getMeasuredHeight();
+        // Encosta a borda direita do balão na do clipe e abre logo acima
+        // dele (o clipe fica embaixo, junto do campo de mensagem).
+        int xoff = anchor.getWidth() - width;
+        int yoff = -(height + anchor.getHeight() + dp(6));
+        popup.showAsDropDown(anchor, xoff, yoff);
     }
 
     View stickerPanel(final JSONObject c) {
@@ -7210,7 +7240,7 @@ public class MainActivity extends Activity {
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
                         "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (antes 22050Hz/32kbps abafava)" +
             "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar numa figurinha da conversa abre balão compacto ancorado pra salvar nos favoritos, encaminhar ou responder; importa .webp e .zip grande em streaming, pacotes de 30, progresso e cancelar" +
-            "\nmidia=foto/vídeo/documento com legenda, prévia, progresso e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
+            "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
                         "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e bolinha verde só com o KONEX aberto em primeiro plano, offline fora dele; segundo plano, direto e relay não acendem; sem confirmação apaga em 45s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
             "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ligado, aviso escondido com o app aberto e mínimo silencioso com ele fechado, motor sem tela no boot/atualização/restart" : "desligado; só recebe com o app aberto") +
             "\nnotificações=" + (notifOn() ? "ligadas" : "desligadas") +
