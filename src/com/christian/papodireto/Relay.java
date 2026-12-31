@@ -165,7 +165,7 @@ final class Relay {
             if (!waitAck || qos == 0) return;
             long deadline = System.currentTimeMillis() + 10000;
             while (ackSentAt.containsKey(id)) {
-                if (!connected) throw new IOException("relay caiu durante a publicação");
+                if (!connected) throw new IOException("relay desconectado durante a publicação");
                 if (System.currentTimeMillis() > deadline) throw new IOException("relay não confirmou o pacote");
                 try { Thread.sleep(10); } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();

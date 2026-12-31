@@ -19,7 +19,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
             UpdateInstaller.clearInstalling();
             UpdateInstaller.abandonOwnSessions(ctx);
             UpdateInstaller.fail(ctx, "O Android não abriu a confirmação de instalação. "
-                    + "A atualização continua baixada: toque em Instalar atualização pra tentar de novo.");
+                    + "A atualização continua baixada. Toque em Instalar atualização para tentar novamente.");
             return;
         }
         UpdateInstaller.clearInstalling();
@@ -33,10 +33,10 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
         UpdateInstaller.abandonOwnSessions(ctx);
         String detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         String msg = status == PackageInstaller.STATUS_FAILURE_ABORTED
-                ? "Instalação cancelada. A atualização continua baixada: toque em Instalar atualização quando quiser."
+                ? "Instalação cancelada. A atualização continua baixada. Toque em Instalar atualização para tentar novamente."
                 : "Não foi possível instalar a atualização"
                         + (detail == null || detail.isEmpty() ? "" : " (" + detail + ")")
-                        + ". Ela continua baixada: toque em Instalar atualização pra tentar de novo.";
+                        + ". A atualização continua baixada. Toque em Instalar atualização para tentar novamente.";
         UpdateInstaller.fail(ctx, msg, status == PackageInstaller.STATUS_FAILURE_ABORTED);
     }
 }

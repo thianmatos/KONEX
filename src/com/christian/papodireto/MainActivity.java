@@ -196,7 +196,7 @@ public class MainActivity extends Activity {
     final Map<String, Long> lastOpAttempt = new ConcurrentHashMap<String, Long>();
     volatile boolean relayStarted;
     volatile int relayGeneration;
-    volatile String relayStatus = "relay ainda não conectou";
+    volatile String relayStatus = "relay ainda não conectado";
     // Presença da bolinha verde: só vale com a tela do KONEX em primeiro
     // plano. Serviço em segundo plano, socket direto aberto e relay
     // recente provam recebimento, não que a pessoa está com o app aberto.
@@ -579,8 +579,8 @@ public class MainActivity extends Activity {
     void renameContactDialog(final JSONObject c) {
         if (c == null) return;
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(text("Esse nome aparece só neste aparelho: na lista, na conversa e nas notificações. "
-            + "Não muda o perfil da pessoa nem é enviado pra ela. Nome no perfil dela: " + c.optString("name") + ".", 14, MUT, false));
+        body.addView(text("Este nome aparece somente neste aparelho: na lista, na conversa e nas notificações. "
+            + "Não altera o perfil do contato nem é enviado para o contato. Nome no perfil do contato: " + c.optString("name") + ".", 14, MUT, false));
         final EditText field = input("Nome do contato");
         field.setText(contactName(c));
         field.setSelection(field.getText().length());
@@ -592,15 +592,15 @@ public class MainActivity extends Activity {
             setContactField(c.optString("id"), "localName",
                 value.equals(c.optString("name")) ? "" : value);
             d.dismiss();
-            toast(value.isEmpty() ? "Voltou ao nome do perfil dela" : "Contato renomeado só pra ti");
+            toast(value.isEmpty() ? "Nome do perfil do contato restaurado" : "Contato renomeado somente neste aparelho");
             JSONObject cc = contact(c.optString("id"));
             if (cc != null && cc.optString("id").equals(openChatId)) showChat(cc, false); else showHome();
         }});
         body.addView(save);
-        Button reset = button("Usar nome do perfil dela", false);
+        Button reset = button("Usar nome do perfil do contato", false);
         reset.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             setContactField(c.optString("id"), "localName", "");
-            d.dismiss(); toast("Voltou ao nome do perfil dela");
+            d.dismiss(); toast("Nome do perfil do contato restaurado");
             JSONObject cc = contact(c.optString("id"));
             if (cc != null && cc.optString("id").equals(openChatId)) showChat(cc, false); else showHome();
         }});
@@ -851,9 +851,9 @@ public class MainActivity extends Activity {
         running = true;
         startRelay();
         pool.execute(new Runnable() { public void run() {
-            try { server = new ServerSocket(PORT); setStatus("Direto ativo em " + localIp() + ":" + PORT);
+            try { server = new ServerSocket(PORT); setStatus("Conexão direta ativa em " + localIp() + ":" + PORT);
                 while (running) { final Socket s = server.accept(); pool.execute(new Runnable() { public void run() { handle(s, null); } }); }
-            } catch (Exception e) { if (running) setStatus("Porta direta ocupada: " + e.getMessage()); }
+            } catch (Exception e) { if (running) setStatus("Porta de conexão direta indisponível: " + e.getMessage()); }
         }});
         pool.execute(new Runnable() { public void run() {
             try { discovery = new DatagramSocket(DISCOVERY_PORT); discovery.setBroadcast(true); byte[] buf = new byte[8192];
@@ -870,7 +870,7 @@ public class MainActivity extends Activity {
                             long now = System.currentTimeMillis();
                             if (!c.optString("id").equals(lastDiscoveryId) || now - lastDiscoveryAt > 3000) {
                                 lastDiscoveryId = c.optString("id"); lastDiscoveryAt = now;
-                                toast("Achei " + contactName(c) + " na rede"); refresh();
+                                toast("Contato encontrado na rede: " + contactName(c) + ""); refresh();
                             }
                         }
                     }
@@ -898,8 +898,8 @@ public class MainActivity extends Activity {
                 s.send(new DatagramPacket(out, out.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT));
                 byte[] legacy = ("PAPODIRETO_DISCOVER " + myId).getBytes("UTF-8");
                 s.send(new DatagramPacket(legacy, legacy.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT)); s.close();
-                toast("Procurando na mesma rede...");
-            } catch (Exception e) { toast("Busca falhou: " + e.getMessage()); }
+                toast("Procurando contatos na mesma rede...");
+            } catch (Exception e) { toast("Não foi possível concluir a busca: " + e.getMessage()); }
         }});
     }
     JSONObject hello() throws Exception {
@@ -946,7 +946,7 @@ public class MainActivity extends Activity {
                 pa.put("kind", "profile-ack"); pa.put("photoHash", h.optString("photoHash"));
                 sendEncrypted(conn, pa); } catch (Exception ignored) {} }
             rebuildRelayTopics(); sendRelayHello(id, true);
-            socket.setSoTimeout(0); setStatus("Conectado direto com " + contactName(c)); refresh();
+            socket.setSoTimeout(0); setStatus("Conexão direta ativa com " + contactName(c)); refresh();
             sendPresenceTo(id, true); flushQueue(id);
             String line;
             while (running && (line = in.readLine()) != null) {
@@ -954,7 +954,7 @@ public class MainActivity extends Activity {
                 JSONObject m = new JSONObject(decrypt(conn.secret, env));
                 handlePlain(id, c, pub, m, directSender(conn), false);
             }
-        } catch (Exception e) { if (conn.id != null) setStatus("Conexão direta caiu"); }
+        } catch (Exception e) { if (conn.id != null) setStatus("Conexão direta encerrada"); }
         finally { if (conn.id != null) { typingUntil.remove(conn.id); setContactField(conn.id, "lastDirect", System.currentTimeMillis());
                 if (conns.get(conn.id) == conn) conns.remove(conn.id); } closeQuiet(socket); refresh(); }
     }
@@ -1125,7 +1125,7 @@ public class MainActivity extends Activity {
     }
     void connect(final JSONObject c) {
         if (c == null) return;
-        if (c.optBoolean("blocked")) { toast(contactName(c) + " está bloqueado"); return; }
+        if (c.optBoolean("blocked")) { toast(contactName(c) + ": bloqueio ativado"); return; }
         if (relayConnectedCount() == 0) startDirect(c);
         flushQueue(c.optString("id"));
     }
@@ -1141,7 +1141,7 @@ public class MainActivity extends Activity {
         lastDirectAttempt.put(c.optString("id"), now);
         pool.execute(new Runnable() { public void run() {
             try { Socket s = new Socket(); s.connect(new InetSocketAddress(c.optString("ip"), c.optInt("port", PORT)), 8000); handle(s, c.optString("id")); }
-            catch (Exception e) { setStatus("Não alcançou " + contactName(c) + " direto; tenta pelo relay"); refresh(); }
+            catch (Exception e) { setStatus("Não foi possível alcançar " + contactName(c) + " diretamente; tentando pelo relay"); refresh(); }
         }});
     }
     JSONObject encryptEnvelope(byte[] secret, JSONObject plain) throws Exception {
@@ -1389,7 +1389,7 @@ public class MainActivity extends Activity {
     }
     void onRelayState(String brokerLabel, boolean connected) {
         int n = relayConnectedCount();
-        relayStatus = n == 0 ? "relay desconectado (tentando de novo)"
+        relayStatus = n == 0 ? "relay desconectado; tentando novamente"
                 : "relay conectado: " + relayConnectedLabels() + " (" + n + " de " + Relay.BROKERS.length + ")";
         refresh();
     }
@@ -2140,7 +2140,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(dp(logoSize), -2); llp.gravity = Gravity.CENTER_HORIZONTAL; center.addView(logo, llp);
         ImageView name = image(R.drawable.nome_konex, nameWidth); name.setContentDescription("KONEX");
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(nameWidth), -2); nlp.gravity = Gravity.CENTER_HORIZONTAL; center.addView(name, nlp);
-        TextView sub = text("Mensagens direto de aparelho pra aparelho", 15, MUT, false); sub.setGravity(Gravity.CENTER);
+        TextView sub = text("Mensagens de aparelho para aparelho", 15, MUT, false); sub.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2); slp.gravity = Gravity.CENTER_HORIZONTAL; center.addView(sub, slp);
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-1, -1); clp.gravity = Gravity.CENTER; root.addView(center, clp);
         LinearLayout bottom = new LinearLayout(this); bottom.setOrientation(LinearLayout.VERTICAL); bottom.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -2183,7 +2183,7 @@ public class MainActivity extends Activity {
                 : onboardingNameInput.getText().toString().trim();
         if (name.isEmpty() && onboardingNameInput == null) name = profileName();
         if (name.isEmpty()) {
-            toast("Adiciona teu nome pra entrar no KONEX");
+            toast("Adicione seu nome para entrar no KONEX");
             updateOnboardingStatus();
             if (onboardingNameInput != null) onboardingNameInput.requestFocus();
             return;
@@ -2193,7 +2193,7 @@ public class MainActivity extends Activity {
         // A foto existente não é tocada aqui e continua preservada.
         if (!prefs.edit().putString("name", name)
                 .putBoolean("onboardingPermissionsDone", true).commit()) {
-            toast("Não consegui salvar teu nome neste aparelho");
+            toast("Não foi possível salvar seu nome neste aparelho");
             return;
         }
         onboardingNameDraft = name;
@@ -2225,9 +2225,9 @@ public class MainActivity extends Activity {
         if (importance == -2) return "Android sem categorias de notificação";
         if (importance == -1) return "categoria ainda não criada";
         if (importance == NotificationManager.IMPORTANCE_NONE)
-            return "categoria desligada pela pessoa (aviso escondido, recebimento continua)";
+            return "categoria desativada (aviso oculto; o recebimento continua)";
         if (importance == NotificationManager.IMPORTANCE_MIN)
-            return "importância mínima (Samsung pode mostrar na cortina)";
+            return "importância mínima (pode ser exibido na cortina de notificações)";
         return "importância " + importance + " (aviso visível)";
     }
     void ensureMessageChannels() {
@@ -2259,15 +2259,15 @@ public class MainActivity extends Activity {
                 i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
             }
             startActivity(i);
-            toast("Desliga só \u201cRecebimento em segundo plano\u201d; deixa \u201cMensagens\u201d ligada");
-        } catch (Exception e) { toast("Não consegui abrir o ajuste do aviso"); }
+            toast("Desative somente \u201cRecebimento em segundo plano\u201d; mantenha \u201cMensagens\u201d ativada");
+        } catch (Exception e) { toast("Não foi possível abrir o ajuste do aviso"); }
     }
     void openAppNotificationSettings() {
         try {
             Intent i = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS);
             i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
             startActivity(i);
-        } catch (Exception e) { toast("Não consegui abrir os ajustes de notificação"); }
+        } catch (Exception e) { toast("Não foi possível abrir os ajustes de notificação"); }
     }
     void requestOnboardingNotifications() {
         if (notificationsAllowed()) { updateOnboardingStatus(); return; }
@@ -2292,11 +2292,11 @@ public class MainActivity extends Activity {
     }
     void openBatterySettings() {
         try {
-            if (batteryUnrestricted()) { toast("Bateria já está liberada pro KONEX"); updateOnboardingStatus(); return; }
+            if (batteryUnrestricted()) { toast("A bateria já está liberada para o KONEX"); updateOnboardingStatus(); return; }
             Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:" + getPackageName()));
             startActivity(i);
-        } catch (Exception e) { toast("Não consegui abrir o ajuste de bateria"); }
+        } catch (Exception e) { toast("Não foi possível abrir o ajuste de bateria"); }
     }
     void updateOnboardingStatus() {
         if (onboardingNameStatus != null) {
@@ -2304,15 +2304,15 @@ public class MainActivity extends Activity {
                     ? onboardingNameDraft.trim()
                     : onboardingNameInput.getText().toString().trim();
             onboardingNameStatus.setText(name.isEmpty()
-                    ? "Estado agora: falta teu nome. Ele aparece no teu perfil e no convite."
-                    : "Estado agora: nome pronto pra salvar.");
+                    ? "Estado atual: nome pendente. O nome aparece em seu perfil e no convite."
+                    : "Estado atual: nome pronto para salvar.");
             onboardingNameStatus.setTextColor(name.isEmpty() ? MUT : GREEN);
         }
         if (onboardingNotifStatus != null) {
             boolean allowed = notificationsAllowed();
             onboardingNotifStatus.setText(allowed
-                    ? "Estado agora: permitido. Mensagem nova vai avisar na tela."
-                    : "Estado agora: bloqueado. A mensagem até chega, mas não avisa na tela.");
+                    ? "Estado atual: permitido. Mensagens novas serão notificadas na tela."
+                    : "Estado atual: bloqueado. As mensagens chegam, mas não são notificadas na tela.");
             onboardingNotifStatus.setTextColor(allowed ? GREEN : MUT);
             if (onboardingNotifButton != null) {
                 onboardingNotifButton.setEnabled(!allowed);
@@ -2326,22 +2326,22 @@ public class MainActivity extends Activity {
             int importance = backgroundChannelImportance();
             boolean hidden = importance == NotificationManager.IMPORTANCE_NONE;
             onboardingHideStatus.setText(hidden
-                    ? "Estado agora: pronto, aviso escondido. O recebimento continua e \u201cMensagens\u201d segue avisando."
-                    : "Estado agora: " + backgroundChannelStateText() + ".");
+                    ? "Estado atual: aviso oculto. O recebimento continua e \u201cMensagens\u201d continua notificando."
+                    : "Estado atual: " + backgroundChannelStateText() + ".");
             onboardingHideStatus.setTextColor(hidden ? GREEN : MUT);
         }
         if (onboardingBatteryStatus != null) {
             boolean free = batteryUnrestricted();
             onboardingBatteryStatus.setText(free
-                    ? "Estado agora: bateria liberada pro KONEX."
-                    : "Estado agora: bateria ainda pode fechar o KONEX em segundo plano.");
+                    ? "Estado atual: bateria liberada para o KONEX."
+                    : "Estado atual: a economia de bateria ainda pode encerrar o KONEX em segundo plano.");
             onboardingBatteryStatus.setTextColor(free ? GREEN : MUT);
             if (onboardingBatteryButton != null) {
                 onboardingBatteryButton.setEnabled(!free);
                 onboardingBatteryButton.setAlpha(free ? 0.55f : 1f);
                 onboardingBatteryButton.setText(free
                         ? "Bateria já liberada"
-                        : "Liberar bateria pro KONEX não ser fechado");
+                        : "Liberar a bateria para o KONEX");
             }
         }
     }
@@ -2356,14 +2356,14 @@ public class MainActivity extends Activity {
         root.addView(header());
         TextView title = text("Antes de começar", 26, FG, true);
         title.setPadding(0, dp(20), 0, dp(4)); root.addView(title);
-        root.addView(text("Primeiro teu nome, depois três ajustes rápidos pra mensagem cair e avisar com o app fechado, sem conta e sem servidor de push. Os ajustes dá pra pular e fazer depois em Perfil e configurações.", 15, MUT, false));
+        root.addView(text("Informe seu nome e revise três ajustes para o recebimento e a notificação de mensagens com o aplicativo fechado, sem conta e sem servidor de push. Os ajustes podem ser feitos depois em Perfil e configurações.", 15, MUT, false));
 
         if (onboardingNameInput != null)
             onboardingNameDraft = onboardingNameInput.getText().toString();
         LinearLayout nameStep = card();
-        nameStep.addView(text("1 · Adicionar teu nome", 18, FG, true));
-        nameStep.addView(text("É o nome que aparece no teu perfil, no convite e pras pessoas que conversarem contigo. Cada pessoa usa o próprio nome; não vem nenhum nome preenchido.", 14, MUT, false));
-        onboardingNameInput = input("Teu nome");
+        nameStep.addView(text("1 · Adicionar seu nome", 18, FG, true));
+        nameStep.addView(text("Este nome aparece em seu perfil, no convite e para os contatos. Nenhum nome vem preenchido.", 14, MUT, false));
+        onboardingNameInput = input("Seu nome");
         onboardingNameInput.setSingleLine(true);
         onboardingNameInput.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PERSON_NAME
@@ -2386,7 +2386,7 @@ public class MainActivity extends Activity {
 
         LinearLayout step1 = card();
         step1.addView(text("2 · Permitir notificações de mensagem", 18, FG, true));
-        step1.addView(text("É só o aviso de mensagem nova, com foto e prévia do jeito que tu escolher nas configurações. Sem essa permissão, a mensagem chega em silêncio e tu só vê ao abrir o KONEX.", 14, MUT, false));
+        step1.addView(text("Permite notificar mensagens novas, com foto e prévia conforme suas configurações. Sem essa permissão, as mensagens chegam sem aviso na tela.", 14, MUT, false));
         onboardingNotifStatus = text("", 13, MUT, false);
         step1.addView(onboardingNotifStatus);
         onboardingNotifButton = button("Permitir notificações de mensagem", true);
@@ -2397,12 +2397,12 @@ public class MainActivity extends Activity {
         root.addView(step1);
 
         LinearLayout step2 = card();
-        step2.addView(text("3 · Esconder o aviso \u201cRecebendo mensagens\u201d", 18, FG, true));
-        step2.addView(text("Pra receber com o app fechado sem push do Google, o Android exige um aviso permanente mínimo. O KONEX não pode esconder esse aviso sozinho, só tu pode, na categoria dele. Desligar a categoria não desliga o recebimento nem as notificações de mensagem.", 14, MUT, false));
-        step2.addView(text("1. Toca no botão abaixo: ele abre direto a categoria certa nos ajustes do Android.\n2. Desliga só \u201cRecebimento em segundo plano\u201d (ou põe em silencioso/minimizado).\n3. Volta pro KONEX. Não desliga \u201cMensagens\u201d nem as notificações do app inteiro.", 14, FG, false));
+        step2.addView(text("3 · Ocultar o aviso \u201cRecebendo mensagens\u201d", 18, FG, true));
+        step2.addView(text("Para receber mensagens com o aplicativo fechado, sem push do Google, o Android exige um aviso permanente mínimo. O KONEX não pode ocultar esse aviso automaticamente. Desativar a categoria não interrompe o recebimento nem as notificações de mensagem.", 14, MUT, false));
+        step2.addView(text("1. Toque no botão abaixo para abrir a categoria correspondente nos ajustes do Android.\n2. Desative somente \u201cRecebimento em segundo plano\u201d (ou defina como silencioso/minimizado).\n3. Retorne ao KONEX. Não desative \u201cMensagens\u201d nem as notificações do aplicativo.", 14, FG, false));
         onboardingHideStatus = text("", 13, MUT, false);
         step2.addView(onboardingHideStatus);
-        Button hide = button("Abrir categoria e esconder o aviso", true);
+        Button hide = button("Abrir a categoria do aviso", true);
         hide.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             openBackgroundChannelSettings();
         }});
@@ -2411,10 +2411,10 @@ public class MainActivity extends Activity {
 
         LinearLayout step3 = card();
         step3.addView(text("4 · Liberar a bateria (opcional)", 18, FG, true));
-        step3.addView(text("Alguns aparelhos, principalmente Samsung, fecham apps em segundo plano pra economizar bateria. Liberar o KONEX ajuda a mensagem cair na hora com o app fechado.", 14, MUT, false));
+        step3.addView(text("Alguns aparelhos encerram aplicativos em segundo plano para economizar bateria. Liberar o KONEX ajuda no recebimento imediato com o aplicativo fechado.", 14, MUT, false));
         onboardingBatteryStatus = text("", 13, MUT, false);
         step3.addView(onboardingBatteryStatus);
-        onboardingBatteryButton = button("Liberar bateria pro KONEX não ser fechado", false);
+        onboardingBatteryButton = button("Liberar a bateria para o KONEX", false);
         onboardingBatteryButton.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             openBatterySettings();
         }});
@@ -2424,7 +2424,7 @@ public class MainActivity extends Activity {
         Button done = button("Concluir e entrar no KONEX", true);
         done.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { finishOnboarding(); } });
         root.addView(done);
-        Button skip = button("Pular os ajustes e entrar no KONEX", false);
+        Button skip = button("Ignorar os ajustes e entrar no KONEX", false);
         skip.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { finishOnboarding(); } });
         root.addView(skip);
         footer(root);
@@ -2503,7 +2503,7 @@ public class MainActivity extends Activity {
         if (ordered.isEmpty()) {
             LinearLayout empty = card();
             empty.addView(text("Nenhum contato ainda", 19, FG, true));
-            empty.addView(text("Adiciona uma pessoa pelo botão do meio ou mostra teu convite.", 14, MUT, false));
+            empty.addView(text("Adicione um contato pelo botão central ou compartilhe seu convite.", 14, MUT, false));
             Button add = button("Adicionar pessoa", true);
             add.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { showAdd(); } });
             empty.addView(add); col.addView(empty);
@@ -2521,7 +2521,7 @@ public class MainActivity extends Activity {
             photoWrap.addView(avatar(contactName(c), c.optString("photo"), 58),
                 new FrameLayout.LayoutParams(dp(58), dp(58)));
             View dot = new View(this); dot.setBackground(round(GREEN, 999, BG));
-            dot.setContentDescription("Com o KONEX aberto agora");
+            dot.setContentDescription("Com o KONEX aberto");
             dot.setVisibility(contactAppOpen(c) ? View.VISIBLE : View.GONE);
             FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(14), dp(14));
             dlp.gravity = Gravity.BOTTOM | Gravity.RIGHT;
@@ -2530,13 +2530,13 @@ public class MainActivity extends Activity {
             row.addView(photoWrap);
             LinearLayout info = new LinearLayout(this); info.setOrientation(LinearLayout.VERTICAL);
             info.setPadding(dp(13), 0, dp(8), 0);
-            TextView name = text(contactName(c) + (c.optBoolean("blocked") ? " · bloqueado"
-                : c.optBoolean("muted") ? " · silenciado" : ""), 18, FG, true);
+            TextView name = text(contactName(c) + (c.optBoolean("blocked") ? " · com bloqueio"
+                : c.optBoolean("muted") ? " · notificações silenciadas" : ""), 18, FG, true);
             name.setSingleLine(true); name.setEllipsize(TextUtils.TruncateAt.END);
             info.addView(name);
             JSONArray ms = messages(c.optString("id"));
             String draft = drafts.get(c.optString("id"));
-            String preview = "Toque pra conversar"; int previewColor = MUT;
+            String preview = "Toque para conversar"; int previewColor = MUT;
             if (draft != null && !draft.trim().isEmpty()) {
                 preview = "Rascunho: " + draft.trim().replace('\n', ' '); previewColor = GREEN;
             } else if (ms.length() > 0) preview = previewText(ms.optJSONObject(ms.length() - 1));
@@ -2600,7 +2600,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(dp(240), dp(64));
         nameLp.setMargins(0, dp(14), 0, dp(6));
         pane.addView(nameImg, nameLp);
-        TextView hint = text("Escolhe uma conversa à esquerda pra começar.", 15, MUT, false);
+        TextView hint = text("Escolha uma conversa à esquerda para começar.", 15, MUT, false);
         hint.setGravity(Gravity.CENTER);
         pane.addView(hint);
         return pane;
@@ -2698,7 +2698,7 @@ public class MainActivity extends Activity {
         if (ordered.isEmpty()) {
             LinearLayout empty = card();
             empty.addView(text("Nenhum contato ainda", 19, FG, true));
-            empty.addView(text("Adiciona uma pessoa pelo botão do meio ou mostra teu convite.", 14, MUT, false));
+            empty.addView(text("Adicione um contato pelo botão central ou compartilhe seu convite.", 14, MUT, false));
             Button add = button("Adicionar pessoa", true);
             add.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { showAdd(); } });
             empty.addView(add); root.addView(empty);
@@ -2713,7 +2713,7 @@ public class MainActivity extends Activity {
             // Bolinha verde = pessoa com o KONEX aberto em primeiro plano
             // agora. Conexão direta/relay em segundo plano não acende.
             View dot = new View(this); dot.setBackground(round(GREEN, 999, BG));
-            dot.setContentDescription("Com o KONEX aberto agora");
+            dot.setContentDescription("Com o KONEX aberto");
             dot.setVisibility(contactAppOpen(c) ? View.VISIBLE : View.GONE);
             FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(14), dp(14)); dlp.gravity = Gravity.BOTTOM | Gravity.RIGHT;
             photoWrap.addView(dot, dlp);
@@ -2721,7 +2721,7 @@ public class MainActivity extends Activity {
             row.addView(photoWrap);
 
             LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL); col.setPadding(dp(13), 0, dp(8), 0);
-            TextView name = text(contactName(c) + (c.optBoolean("blocked") ? " · bloqueado" : c.optBoolean("muted") ? " · silenciado" : ""), 18, FG, true); name.setSingleLine(true); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            TextView name = text(contactName(c) + (c.optBoolean("blocked") ? " · com bloqueio" : c.optBoolean("muted") ? " · notificações silenciadas" : ""), 18, FG, true); name.setSingleLine(true); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             col.addView(name);
             JSONArray ms = messages(c.optString("id"));
             String draft = drafts.get(c.optString("id"));
@@ -2738,7 +2738,7 @@ public class MainActivity extends Activity {
                     homeTickViews.put(c.optString("id"), tick);
                 }
             }
-            String preview = "Toque pra conversar";
+            String preview = "Toque para conversar";
             int previewColor = MUT;
             if (draft != null && !draft.trim().isEmpty()) { preview = "Rascunho: " + draft.trim().replace('\n', ' '); previewColor = GREEN; }
             else if (ms.length() > 0) { JSONObject last = ms.optJSONObject(ms.length() - 1);
@@ -2781,9 +2781,9 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.addView(header());
         LinearLayout actions = card(); actions.addView(text("Adicionar pessoa", 22, FG, true));
-        actions.addView(text("Convite carrega minha chave pública e meu endereço direto. Quem recebe não precisa de conta nem número: na mesma rede vai direto, em redes diferentes o relay público cego repassa criptografado.", 14, MUT, false));
-        Button scan = button("Escanear QR da outra pessoa", true); scan.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { requestQrScan(); } }); actions.addView(scan);
-        Button invite = button("Meu convite (QR e código)", false); invite.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { inviteDialog(); } }); actions.addView(invite);
+        actions.addView(text("O convite contém sua chave pública e seu endereço de conexão direta. Não é necessária conta nem número de telefone. Na mesma rede, a conexão é direta; em redes diferentes, um relay público repassa o pacote criptografado sem ler o conteúdo.", 14, MUT, false));
+        Button scan = button("Escanear QR do contato", true); scan.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { requestQrScan(); } }); actions.addView(scan);
+        Button invite = button("Seu convite (QR e código)", false); invite.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { inviteDialog(); } }); actions.addView(invite);
         Button add = button("Adicionar pelo código", false); add.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { addDialog(); } }); actions.addView(add);
         Button find = button("Procurar na mesma rede", false); find.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { discover(); } }); actions.addView(find);
         root.addView(actions);
@@ -2801,16 +2801,16 @@ public class MainActivity extends Activity {
         LinearLayout prow = new LinearLayout(this); prow.setOrientation(LinearLayout.HORIZONTAL); prow.setGravity(Gravity.CENTER_VERTICAL);
         prow.addView(avatar(profileName(), profilePhoto(), 72));
         LinearLayout pcol = new LinearLayout(this); pcol.setOrientation(LinearLayout.VERTICAL); pcol.setPadding(dp(14), 0, 0, 0);
-        pcol.addView(text(hasProfileName() ? profileName() : "Adicionar teu nome", 22, FG, true));
-        pcol.addView(text("Minha chave: " + prettyId(myId), 13, MUT, false));
-        statusView = text(conns.isEmpty() ? "Direto ativo em " + localIp() + ":" + PORT : conns.size() + " conexão direta aberta", 13, GREEN, false);
+        pcol.addView(text(hasProfileName() ? profileName() : "Adicionar seu nome", 22, FG, true));
+        pcol.addView(text("Sua chave: " + prettyId(myId), 13, MUT, false));
+        statusView = text(conns.isEmpty() ? "Conexão direta ativa em " + localIp() + ":" + PORT : conns.size() + " conexão direta aberta", 13, GREEN, false);
         pcol.addView(statusView); prow.addView(pcol, new LinearLayout.LayoutParams(0, -2, 1)); profile.addView(prow);
-        Button edit = button("Editar meu perfil", false); edit.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { profileDialog(); } }); profile.addView(edit);
+        Button edit = button("Editar perfil", false); edit.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { profileDialog(); } }); profile.addView(edit);
         root.addView(profile);
 
         LinearLayout appearance = card();
         appearance.addView(text("Aparência das conversas", 18, FG, true));
-        appearance.addView(text("Cores dos balões e fundo pra todas as conversas. Dentro de uma conversa, nos dados do contato, dá pra personalizar só ela.", 14, MUT, false));
+        appearance.addView(text("Cores dos balões e fundo para todas as conversas. Em uma conversa, nos dados do contato, é possível personalizar somente aquela conversa.", 14, MUT, false));
         Button appearanceBtn = button("Personalizar cores e fundo", false);
         appearanceBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { themeDialog(null); } });
         appearance.addView(appearanceBtn);
@@ -2818,20 +2818,20 @@ public class MainActivity extends Activity {
 
         LinearLayout privacy = card();
         privacy.addView(text("Privacidade e notificações", 18, FG, true));
-        privacy.addView(text("Tu escolhe o que aparece na notificação e o que o outro aparelho fica sabendo.", 14, MUT, false));
+        privacy.addView(text("Defina o que aparece nas notificações e quais informações são compartilhadas com os contatos.", 14, MUT, false));
         String[][] toggles = {
-            {"backgroundService", "Receber com o app fora da tela"},
+            {"backgroundService", "Receber com o aplicativo fora da tela"},
             {"notifOn", "Notificações de mensagem"},
-            {"notifName", "Mostrar nome de quem mandou"},
+            {"notifName", "Mostrar nome de quem enviou"},
             {"notifPreview", "Mostrar prévia da mensagem"},
-            {"notifPhoto", "Mostrar foto de quem mandou"},
+            {"notifPhoto", "Mostrar foto de quem enviou"},
             {"notifSound", "Som da notificação"},
             {"notifVibrate", "Vibrar ao receber mensagem"},
             {"sendVibrate", "Vibrar ao enviar mensagem"},
             {"gestureVibrate", "Vibrar nos gestos (deslizar, segurar e gravar áudio)"},
             {"readReceipts", "Confirmações de leitura (tiques azuis)"},
-            {"typingShare", "Avisar quando estou digitando"},
-            {"sharePhoto", "Compartilhar minha foto de perfil"},
+            {"typingShare", "Avisar quando você estiver digitando"},
+            {"sharePhoto", "Compartilhar sua foto de perfil"},
             {"relayOn", "Relay público (caminho principal)"}
         };
         for (final String[] toggle : toggles) {
@@ -2853,32 +2853,32 @@ public class MainActivity extends Activity {
             }});
             privacy.addView(b);
         }
-        privacy.addView(text("Pra receber e notificar com o app fechado, sem conta e sem servidor de push, o Android exige um serviço em primeiro plano com um aviso permanente: ele é o preço de manter a conexão viva sem o Google acordar o app. No KONEX ele fica escondido com o app aberto e, fechado, é importância mínima, silencioso, sem selo, sem botão e secreto na tela de bloqueio segura. Mesmo assim a Samsung pode mostrar esse aviso na cortina. Pra sumir de vez da cortina sem perder mensagem, toca no botão abaixo e desliga só a categoria \u201cRecebimento em segundo plano\u201d (ou põe em silencioso/minimizado): a categoria \u201cMensagens\u201d continua avisando normalmente. Só um push de verdade (FCM do Google, com conta/servidor) elimina esse aviso por completo; sem ele, desligar o recebimento acima faz a mensagem só cair ao abrir o KONEX.", 13, MUT, false));
-        Button hideNotice = button("Esconder o aviso permanente (Samsung/Android)", false);
+        privacy.addView(text("Para receber e notificar mensagens com o aplicativo fechado, sem conta e sem servidor de push, o Android exige um serviço em primeiro plano com um aviso permanente. Com o KONEX aberto, o aviso fica oculto; com o aplicativo fechado, ele tem importância mínima, é silencioso e não exibe conteúdo na tela de bloqueio segura. Alguns aparelhos ainda podem exibi-lo na cortina de notificações. Para ocultá-lo, toque no botão abaixo e desative somente a categoria \u201cRecebimento em segundo plano\u201d (ou defina como silencioso/minimizado). A categoria \u201cMensagens\u201d continuará notificando normalmente. Somente um serviço de push (como o FCM do Google, com conta/servidor) eliminaria esse aviso por completo. Sem ele, desativar o recebimento acima faz as mensagens chegarem somente ao abrir o KONEX.", 13, MUT, false));
+        Button hideNotice = button("Ocultar o aviso permanente", false);
         hideNotice.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             openBackgroundChannelSettings();
         }});
         privacy.addView(hideNotice);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-            privacy.addView(text("As notificações do KONEX estão bloqueadas no Android: mesmo recebendo em segundo plano, mensagem nova não vai aparecer. Libera abaixo pra voltar a ser avisado.", 13, MUT, false));
+            privacy.addView(text("As notificações do KONEX estão bloqueadas no Android. As mensagens podem chegar em segundo plano, mas não serão exibidas. Permita as notificações abaixo.", 13, MUT, false));
             Button notifPerm = button("Permitir notificações do KONEX", false);
             notifPerm.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7);
             }});
             privacy.addView(notifPerm);
         }
-        Button battery = button("Liberar bateria pro KONEX não ser fechado", false);
+        Button battery = button("Liberar a bateria para o KONEX", false);
         battery.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             try {
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
                 if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) {
-                    toast("Bateria já está liberada pro KONEX");
+                    toast("A bateria já está liberada para o KONEX");
                     return;
                 }
                 Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:" + getPackageName()));
                 startActivity(i);
-            } catch (Exception e) { toast("Não consegui abrir o ajuste de bateria"); }
+            } catch (Exception e) { toast("Não foi possível abrir o ajuste de bateria"); }
         }});
         privacy.addView(battery);
         JSONArray allContacts = contacts();
@@ -2890,21 +2890,21 @@ public class MainActivity extends Activity {
             Button unblock = button("Desbloquear " + contactName(blocked), false);
             unblock.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                 setContactField(blocked.optString("id"), "blocked", false); rebuildRelayTopics();
-                toast(contactName(blocked) + " desbloqueado");
+                toast(contactName(blocked) + " · bloqueio removido");
                 showSettings();
             }});
             privacy.addView(unblock);
         }
         root.addView(privacy);
 
-        LinearLayout relay = card(); relay.addView(text("Relay primeiro, direto oportunista", 18, FG, true));
-        relay.addView(text("Como a maioria das pessoas está em redes diferentes, a conversa vai primeiro pelos pontos de encontro públicos e gratuitos (HiveMQ, EMQX, ConnectMQ e Mosquitto) só pra repassar o pacote já criptografado de ponta a ponta: ninguém faz conta, o relay não lê e não guarda a conversa. As conexões com os relays ficam abertas o tempo todo, em paralelo, e a mensagem sai por todos ao mesmo tempo sem esperar confirmação do relay. O direto de aparelho pra aparelho continua tentando em segundo plano, sem atrasar o envio, e assume mídia grande e os momentos sem relay. Se a pessoa estiver offline, a mensagem espera na fila aqui e sai quando ela voltar. Estado: " + relayStatus + ".", 14, MUT, false));
+        LinearLayout relay = card(); relay.addView(text("Relay e conexão direta", 18, FG, true));
+        relay.addView(text("Em redes diferentes, as mensagens criptografadas de ponta a ponta são repassadas por relays públicos e gratuitos (HiveMQ, EMQX, ConnectMQ e Mosquitto), sem conta. O relay não lê nem armazena o conteúdo. As conexões com os relays permanecem abertas em paralelo. A conexão direta entre aparelhos é tentada em segundo plano, sem atrasar o envio, e é usada para mídia grande e quando não há relay. Se o contato estiver offline, a mensagem permanece na fila neste aparelho. Estado: " + relayStatus + ".", 14, MUT, false));
         Button diag = button("Copiar diagnóstico", false); diag.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { copy("diagnóstico", diagnostic()); toast("Diagnóstico copiado"); } }); relay.addView(diag);
         root.addView(relay);
-        footer(root);
-        // Último botão da aba de perfil, embaixo da assinatura: buscar
-        // atualização no GitHub. O rótulo mostra o estado (buscando,
-        // disponível, instalar, já é a mais recente).
+        // Último botão da aba de perfil: buscar atualização no GitHub.
+        // O rótulo mostra o estado (buscando, disponível, instalar,
+        // versão mais recente). A assinatura do desenvolvedor fica
+        // abaixo do cartão de atualização, como último elemento.
         LinearLayout updateCard = card();
         updateCard.addView(text("Atualização", 18, FG, true));
         updateStatusView = text(updateStatusText(), 14, MUT, false);
@@ -2914,6 +2914,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) { onUpdateButtonPressed(); } });
         updateCard.addView(updateButton);
         root.addView(updateCard);
+        footer(root);
         refreshUpdateButton();
         setContentView(shell(root, "settings"));
     }
@@ -3141,11 +3142,11 @@ public class MainActivity extends Activity {
     // Modo de conexão (direto/relay) só aparece nos detalhes do contato,
     // nunca no cabeçalho da conversa.
     String connectionStatusText(JSONObject c) {
-        if (relayRecent(c)) return "conectado pelo relay";
-        if (conns.containsKey(c.optString("id"))) return "conectado direto";
+        if (relayRecent(c)) return "conexão pelo relay";
+        if (conns.containsKey(c.optString("id"))) return "conexão direta ativa";
         long last = Math.max(c.optLong("lastDirect"), c.optLong("lastRelay"));
-        if (last > 0) return "visto " + (sameDay(last, System.currentTimeMillis()) ? "hoje às " : "em ") + whenLabel(last);
-        return relayConnectedCount() > 0 ? "relay pronto · esperando a pessoa" : "sem conexão · fila local";
+        if (last > 0) return "visto por último " + (sameDay(last, System.currentTimeMillis()) ? "hoje às " : "em ") + whenLabel(last);
+        return relayConnectedCount() > 0 ? "relay pronto · aguardando o contato" : "sem conexão · fila local";
     }
     // Cabeçalho da conversa: digitando, online ou offline, e o status
     // da última mensagem minha (na fila/enviada/entregue/visualizado/
@@ -3251,20 +3252,20 @@ public class MainActivity extends Activity {
         final JSONObject c = contactId == null ? null : contact(contactId);
         LinearLayout inner = new LinearLayout(this); inner.setOrientation(LinearLayout.VERTICAL);
         inner.addView(text(contactId == null
-            ? "Vale pra todas as conversas. Uma conversa personalizada mantém as cores dela."
-            : "Vale só pra conversa com " + (c == null ? "esta pessoa" : contactName(c)) + ". Sem personalizar, ela segue o padrão global.",
+            ? "Aplica-se a todas as conversas. Conversas personalizadas mantêm suas cores."
+            : "Aplica-se somente à conversa com " + (c == null ? "este contato" : contactName(c)) + ". Sem personalização, a conversa segue o padrão global.",
             14, MUT, false));
         // prévia
         final LinearLayout preview = new LinearLayout(this); preview.setOrientation(LinearLayout.VERTICAL);
         preview.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(-1, -2);
         previewLp.setMargins(0, dp(12), 0, dp(4)); preview.setLayoutParams(previewLp);
-        final TextView previewTheirs = text("Mensagem da pessoa", 14, FG, false);
+        final TextView previewTheirs = text("Mensagem do contato", 14, FG, false);
         previewTheirs.setPadding(dp(11), dp(8), dp(11), dp(8));
         LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(-2, -2);
         ptLp.gravity = Gravity.LEFT; ptLp.setMargins(0, 0, 0, dp(6));
         preview.addView(previewTheirs, ptLp);
-        final TextView previewMine = text("Minha mensagem", 14, 0xFF101012, false);
+        final TextView previewMine = text("Sua mensagem", 14, 0xFF101012, false);
         previewMine.setPadding(dp(11), dp(8), dp(11), dp(8));
         LinearLayout.LayoutParams pmLp = new LinearLayout.LayoutParams(-2, -2);
         pmLp.gravity = Gravity.RIGHT;
@@ -3281,8 +3282,8 @@ public class MainActivity extends Activity {
         refreshPreview.run();
         final int[] palette = {0xFFF5F5F5, 0xFF101012, 0xFF26262A, 0xFF1F7A4D, 0xFF128C7E,
             0xFF1D6FB8, 0xFF6C4AB0, 0xFFC2437E, 0xFFB03A2E, 0xFFC96A1B, 0xFFD9A821, 0xFF7A5230};
-        String[][] sections = {{"themeMine", "Cor das minhas mensagens"},
-            {"themeTheirs", "Cor das mensagens da pessoa"}, {"themeBg", "Cor de fundo"}};
+        String[][] sections = {{"themeMine", "Cor das suas mensagens"},
+            {"themeTheirs", "Cor das mensagens do contato"}, {"themeBg", "Cor de fundo"}};
         for (final String[] section : sections) {
             TextView label = text(section[1], 15, FG, true);
             label.setPadding(0, dp(14), 0, dp(6)); inner.addView(label);
@@ -3305,7 +3306,7 @@ public class MainActivity extends Activity {
         }
         TextView bgLabel = text("Imagem de fundo", 15, FG, true);
         bgLabel.setPadding(0, dp(16), 0, dp(2)); inner.addView(bgLabel);
-        inner.addView(text(chatBgImageFile(c) != null ? "Tem uma imagem de fundo ativa." : "Sem imagem: vale a cor de fundo.", 13, MUT, false));
+        inner.addView(text(chatBgImageFile(c) != null ? "Há uma imagem de fundo ativa." : "Sem imagem: será usada a cor de fundo.", 13, MUT, false));
         final AlertDialog[] holder = new AlertDialog[1];
         Button pick = button("Escolher imagem de fundo", false);
         pick.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
@@ -3315,7 +3316,7 @@ public class MainActivity extends Activity {
             startActivityForResult(i, 55);
         }});
         inner.addView(pick);
-        Button removeImage = button("Tirar imagem de fundo", false);
+        Button removeImage = button("Remover imagem de fundo", false);
         removeImage.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             if (contactId == null) {
                 String global = prefs.getString("chatBgImage", "");
@@ -3328,7 +3329,7 @@ public class MainActivity extends Activity {
                 setContactField(contactId, "themeBgImage", "");
             }
             if (openChatId != null) { JSONObject cc = contact(openChatId); if (cc != null) showChat(cc, false); }
-            refreshPreview.run(); toast("Imagem de fundo tirada");
+            refreshPreview.run(); toast("Imagem de fundo removida");
         }});
         inner.addView(removeImage);
         TextView dimLabel = text("Escurecer a imagem: " + chatDim(c) + "%", 15, FG, true);
@@ -3404,7 +3405,7 @@ public class MainActivity extends Activity {
                     if (openChatId != null) { JSONObject cc = contact(openChatId); if (cc != null) showChat(cc, false); }
                     themeDialog(contactId);
                 }});
-            } catch (Exception e) { toast("Não consegui usar essa imagem"); }
+            } catch (Exception e) { toast("Não foi possível usar esta imagem"); }
         }});
     }
 
@@ -3556,7 +3557,7 @@ public class MainActivity extends Activity {
         msgArea.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout noticeWrap = new LinearLayout(this); noticeWrap.setGravity(Gravity.CENTER);
-        TextView notice = text("Mensagens criptografadas de ponta a ponta, direto de aparelho pra aparelho. Sem alcançar o outro, ficam na fila neste aparelho.", 12, MUT, false);
+        TextView notice = text("Mensagens criptografadas de ponta a ponta. Se o contato estiver inacessível, elas permanecem na fila neste aparelho.", 12, MUT, false);
         notice.setGravity(Gravity.CENTER); notice.setBackground(round(CARD, 14, LINE));
         notice.setPadding(dp(12), dp(8), dp(12), dp(8));
         LinearLayout.LayoutParams noticeLp = new LinearLayout.LayoutParams(-2, -2);
@@ -3932,12 +3933,12 @@ public class MainActivity extends Activity {
             prevTs = ts; prevMine = mine; hasPrev = true;
         }
         if (ms.length() == 0) {
-            TextView e = text("Nenhuma mensagem ainda. A primeira vai criptografada direto pro aparelho de " + contactName(c) + ".", 14, MUT, false);
+            TextView e = text("Nenhuma mensagem ainda. A primeira será enviada com criptografia de ponta a ponta para " + contactName(c) + ".", 14, MUT, false);
             e.setGravity(Gravity.CENTER); e.setPadding(dp(24), dp(18), dp(24), dp(18)); list.addView(e);
         }
 
         final FrameLayout downBtn = new FrameLayout(this);
-        downBtn.setContentDescription("Ir pras mensagens recentes");
+        downBtn.setContentDescription("Ir para as mensagens recentes");
         downBtn.setBackground(round(CARD2, 999, LINE)); downBtn.setElevation(dp(6));
         ChatIcon downIcon = new ChatIcon(this, "down", FG);
         FrameLayout.LayoutParams diLp = new FrameLayout.LayoutParams(dp(24), dp(24)); diLp.gravity = Gravity.CENTER;
@@ -4061,7 +4062,7 @@ public class MainActivity extends Activity {
         LinearLayout recMid = new LinearLayout(this); recMid.setOrientation(LinearLayout.VERTICAL);
         recWaveView = new WaveView(this, FG, 0xFF55555A);
         recMid.addView(recWaveView, new LinearLayout.LayoutParams(-1, dp(24)));
-        recHintView = text("◀ deslize pra cancelar", 11, MUT, false);
+        recHintView = text("◀ deslize para cancelar", 11, MUT, false);
         recHintView.setSingleLine(true); recHintView.setEllipsize(TextUtils.TruncateAt.END);
         recMid.addView(recHintView);
         recMid.setGravity(Gravity.CENTER_VERTICAL);
@@ -4150,7 +4151,7 @@ public class MainActivity extends Activity {
                         lockHintView.setTranslationY(Math.max(-dp(90), Math.min(0, dy)));
                         lockHintView.setBackground(round(dy < -dp(72) ? GREEN : CARD2, 999, LINE));
                     }
-                    if (recHintView != null) recHintView.setText(dx < -dp(55) ? "solte pra cancelar" : "◀ deslize pra cancelar");
+                    if (recHintView != null) recHintView.setText(dx < -dp(55) ? "solte para cancelar" : "◀ deslize para cancelar");
                     if (dy < -dp(86)) {
                         if (recordBarView != null) recordBarView.setTranslationX(0);
                         lockRecording();
@@ -4390,7 +4391,7 @@ public class MainActivity extends Activity {
         content.addView(divider, dividerLp);
         final boolean fav = isFavoriteSticker(file);
         String[] labels = {
-            fav ? "Tirar das favoritas" : "Salvar nas favoritas",
+            fav ? "Remover das favoritas" : "Salvar nas favoritas",
             "Encaminhar",
             "Responder"
         };
@@ -4432,13 +4433,13 @@ public class MainActivity extends Activity {
         popup.showAsDropDown(anchor, xoff, dp(4));
     }
     void forwardMessageDialog(final JSONObject from, final JSONObject m) {
-        if (m.optBoolean("deleted")) { toast("Mensagem apagada não dá pra encaminhar"); return; }
+        if (m.optBoolean("deleted")) { toast("Não é possível encaminhar uma mensagem apagada"); return; }
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
         TextView preview = text(previewText(m), 14, MUT, false);
         preview.setMaxLines(2); preview.setEllipsize(TextUtils.TruncateAt.END);
         preview.setPadding(0, 0, 0, dp(8));
         body.addView(preview);
-        final AlertDialog d = houseDialog("Encaminhar pra", body);
+        final AlertDialog d = houseDialog("Encaminhar para", body);
         JSONArray all = contacts();
         int shown = 0;
         for (int i = 0; i < all.length(); i++) {
@@ -4459,7 +4460,7 @@ public class MainActivity extends Activity {
                 d.dismiss(); forwardMessage(target, m); } });
             body.addView(row);
         }
-        if (shown == 0) body.addView(text("Nenhum contato pra encaminhar ainda.", 14, MUT, false));
+        if (shown == 0) body.addView(text("Nenhum contato disponível para encaminhamento.", 14, MUT, false));
         Button cancel = button("Cancelar", false);
         cancel.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); } });
         body.addView(cancel);
@@ -4468,7 +4469,7 @@ public class MainActivity extends Activity {
     void forwardMessage(JSONObject target, JSONObject m) {
         String type = m.optString("type");
         if (type.isEmpty() || "text".equals(type)) {
-            if (m.optString("text").isEmpty()) { toast("Nada pra encaminhar"); return; }
+            if (m.optString("text").isEmpty()) { toast("Nada para encaminhar"); return; }
             sendMessage(target, m.optString("text"), null, true);
         } else {
             File file = messageFile(m);
@@ -4482,7 +4483,7 @@ public class MainActivity extends Activity {
             if (sent == null) return;
             if ("sticker".equals(type)) addRecentSticker(file);
         }
-        toast("Encaminhada pra " + contactName(target));
+        toast("Encaminhada para " + contactName(target));
         JSONObject cc = contact(openChatId);
         if (cc != null && "chat".equals(screen)) showChat(cc, false);
     }
@@ -4594,11 +4595,11 @@ public class MainActivity extends Activity {
             vibrateSend();
             chatNearBottom = true;
             if (!peerMedia(c.optString("id")) && !c.optBoolean("relay"))
-                toast("O outro aparelho ainda está numa versão sem mídia; fica na fila");
+                toast("O aparelho do contato ainda usa uma versão sem suporte a mídia; o arquivo permanecerá na fila");
             flushQueue(c.optString("id"));
             refresh();
             return m;
-        } catch (Exception e) { toast("Não consegui preparar o arquivo"); return null; }
+        } catch (Exception e) { toast("Não foi possível preparar o arquivo"); return null; }
     }
     // Loading de mídia honesto, atualizado no lugar: arquivo completo
     // no aparelho = baixado, o anel some e a miniatura entra, mesmo
@@ -4856,7 +4857,7 @@ public class MainActivity extends Activity {
             }
             startPlayTick();
             refresh();
-        } catch (Exception e) { stopPlayback(); toast("Não consegui reproduzir o áudio"); }
+        } catch (Exception e) { stopPlayback(); toast("Não foi possível reproduzir o áudio"); }
     }
     void startPlayTick() {
         if (playTick != null) uiHandler.removeCallbacks(playTick);
@@ -4918,7 +4919,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             recording = false;
             if (recorder != null) { try { recorder.release(); } catch (Exception ignored) {} recorder = null; }
-            toast("Não consegui começar a gravar");
+            toast("Não foi possível iniciar a gravação");
             return false;
         }
     }
@@ -4962,7 +4963,7 @@ public class MainActivity extends Activity {
         actionBtnRef.removeAllViews();
         boolean hasText = composerFieldRef != null && !composerFieldRef.getText().toString().trim().isEmpty();
         String kind = recording && (recLocked || recPreview) ? "send" : hasText ? "send" : "mic";
-        actionBtnRef.setContentDescription("mic".equals(kind) ? "Segure pra gravar áudio" : "Enviar");
+        actionBtnRef.setContentDescription("mic".equals(kind) ? "Segure para gravar áudio" : "Enviar");
         ChatIcon icon = new ChatIcon(this, kind, 0xFF101012);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(26), dp(26)); lp.gravity = Gravity.CENTER;
         actionBtnRef.addView(icon, lp);
@@ -4998,7 +4999,7 @@ public class MainActivity extends Activity {
         showRecordBar(false);
         if (!send || dur < 700 || recFile == null || !recFile.exists() || recFile.length() == 0) {
             if (recFile != null && recFile.exists()) recFile.delete();
-            toast("Segure pra gravar, solte pra enviar");
+            toast("Segure para gravar, solte para enviar");
             refresh();
             return;
         }
@@ -5011,7 +5012,7 @@ public class MainActivity extends Activity {
     void lockRecording() {
         vibrateRecordLock();
         recLocked = true;
-        if (recHintView != null) recHintView.setText("gravando travado");
+        if (recHintView != null) recHintView.setText("gravação travada");
         showRecordBar(true);
         toast("Gravação travada, mãos livres");
     }
@@ -5022,7 +5023,7 @@ public class MainActivity extends Activity {
                 recorder.resume();
                 recPausedTotal += SystemClock.elapsedRealtime() - recPauseStarted;
                 recPaused = false;
-                if (recHintView != null) recHintView.setText("gravando travado");
+                if (recHintView != null) recHintView.setText("gravação travada");
             } else {
                 recorder.pause();
                 recPauseStarted = SystemClock.elapsedRealtime();
@@ -5030,7 +5031,7 @@ public class MainActivity extends Activity {
                 if (recHintView != null) recHintView.setText("pausado");
             }
             refreshRecordButtons();
-        } catch (Exception e) { toast("Não consegui pausar"); }
+        } catch (Exception e) { toast("Não foi possível pausar"); }
     }
     void stopToPreview() {
         if (!recording || recPreview) return;
@@ -5062,7 +5063,7 @@ public class MainActivity extends Activity {
                 public void onCompletion(MediaPlayer mp) { stopPlayback(); } });
             player.start();
             startPlayTick();
-        } catch (Exception e) { stopPlayback(); toast("Não consegui ouvir a gravação"); }
+        } catch (Exception e) { stopPlayback(); toast("Não foi possível reproduzir a gravação"); }
     }
     void refreshRecordButtons() {
         if (recPauseBtnView == null) return;
@@ -5127,7 +5128,7 @@ public class MainActivity extends Activity {
             }
             if (removed) {
                 prefs.edit().putString("favStickers", out.toString()).apply();
-                toast("Tirada dos favoritos");
+                toast("Removida dos favoritos");
             } else {
                 if (!dest.exists()) copyFile(source, dest);
                 dest.setLastModified(System.currentTimeMillis()); // data da favorita = agora
@@ -5137,7 +5138,7 @@ public class MainActivity extends Activity {
             }
             invalidateStickerList("fav"); invalidateStickerList("all");
             refresh();
-        } catch (Exception e) { toast("Não consegui favoritar"); }
+        } catch (Exception e) { toast("Não foi possível favoritar"); }
     }
     void addRecentSticker(File f) {
         try {
@@ -5300,7 +5301,7 @@ public class MainActivity extends Activity {
         final AlertDialog[] dialogHolder = new AlertDialog[1];
         runOnUiThread(new Runnable() { public void run() {
             LinearLayout body = new LinearLayout(MainActivity.this); body.setOrientation(LinearLayout.VERTICAL);
-            TextView status = text("Lendo o pacote sem carregar tudo na memória…", 15, MUT, false);
+            TextView status = text("Lendo o pacote sem carregar todo o conteúdo na memória…", 15, MUT, false);
             body.addView(status); statusHolder[0] = status;
             ProgressBar bar = new ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
             bar.setMax(1000); bar.setProgress(0);
@@ -5308,13 +5309,13 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, dp(10));
             barLp.setMargins(0, dp(14), 0, dp(6)); bar.setLayoutParams(barLp);
             body.addView(bar); barHolder[0] = bar;
-            body.addView(text("Pode levar um tempo num pacote grande. Dá pra cancelar: nada entra pela metade.", 13, MUT, false));
+            body.addView(text("Pacotes grandes podem levar algum tempo. É possível cancelar: nenhum item será importado parcialmente.", 13, MUT, false));
             final AlertDialog d = houseDialog("Importando figurinhas", body);
             d.setCancelable(false);
             Button cancel = button("Cancelar importação", false);
             cancel.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                 stickerImportCancelled = true;
-                if (statusHolder[0] != null) statusHolder[0].setText("Cancelando e limpando o que já tinha sido lido…");
+                if (statusHolder[0] != null) statusHolder[0].setText("Cancelando e removendo os dados já lidos…");
             }});
             body.addView(cancel);
             dialogHolder[0] = d;
@@ -5384,7 +5385,7 @@ public class MainActivity extends Activity {
                     if (stickerImportCancelled) break;
                     if (tooBig || fileBytes == 0) { dest.delete(); skipped++; continue; }
                     if (usableAtStart > 0 && extracted > usableAtStart - 64L * 1024 * 1024) {
-                        failure = "Sem espaço livre no aparelho pra terminar a importação. Nada foi importado.";
+                        failure = "Espaço livre insuficiente no aparelho para concluir a importação. Nada foi importado.";
                         break;
                     }
                     if (isTrayPng) { groupTray.put(parent, storedName); continue; }
@@ -5415,7 +5416,7 @@ public class MainActivity extends Activity {
                 zip.close(); raw.close();
                 if (stickerImportCancelled) {
                     deleteRecursive(staging);
-                    finishStickerImport(dialogHolder, "Importação cancelada. Nada entrou pela metade.");
+                    finishStickerImport(dialogHolder, "Importação cancelada. Nenhum item foi importado parcialmente.");
                     return;
                 }
                 if (failure != null) {
@@ -5425,7 +5426,7 @@ public class MainActivity extends Activity {
                 }
                 if (imported == 0) {
                     deleteRecursive(staging);
-                    finishStickerImport(dialogHolder, "Nenhuma figurinha .webp nesse pacote");
+                    finishStickerImport(dialogHolder, "Nenhuma figurinha .webp neste pacote");
                     return;
                 }
                 // Monta os pacotes: contents.json manda nos nomes/ordem quando
@@ -5485,7 +5486,7 @@ public class MainActivity extends Activity {
                 packCount = newPacks.length();
                 if (packCount == 0) {
                     deleteRecursive(staging);
-                    finishStickerImport(dialogHolder, "Nenhuma figurinha .webp nesse pacote");
+                    finishStickerImport(dialogHolder, "Nenhuma figurinha .webp neste pacote");
                     return;
                 }
                 JSONArray all = stickerPacksCopy();
@@ -5497,11 +5498,11 @@ public class MainActivity extends Activity {
                 finishStickerImport(dialogHolder,
                     imported + " figurinhas em " + packCount + (packCount == 1 ? " pacote" : " pacotes de até 30")
                     + ", " + conforming + " no padrão WhatsApp 512×512"
-                    + (skipped > 0 ? " · " + skipped + " puladas (grandes demais ou vazias)" : ""));
+                    + (skipped > 0 ? " · " + skipped + " ignoradas (grandes demais ou vazias)" : ""));
                 refresh();
             } catch (Throwable e) {
                 deleteRecursive(staging);
-                finishStickerImport(dialogHolder, "Não consegui importar o pacote. Nada entrou pela metade.");
+                finishStickerImport(dialogHolder, "Não foi possível importar o pacote. Nenhum item foi importado parcialmente.");
             }
         }});
     }
@@ -5610,7 +5611,7 @@ public class MainActivity extends Activity {
                 stickerTab = packId; stickerPanelOpen = true;
                 toast(files.length() + " figurinhas importadas, " + conforming + " no padrão WhatsApp 512×512");
                 refresh();
-            } catch (Exception e) { toast("Não consegui importar as figurinhas"); }
+            } catch (Exception e) { toast("Não foi possível importar as figurinhas"); }
         }});
     }
     String queryName(Uri uri) {
@@ -5762,7 +5763,7 @@ public class MainActivity extends Activity {
                 byte[] buf = new byte[65536]; int n; long total = 0;
                 while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); total += n;
                     if (total > 100L * 1024 * 1024) { in.close(); out.close(); temp.delete();
-                        toast("Arquivo acima de 100 MB não vai neste protótipo"); return; } }
+                        toast("Arquivos acima de 100 MB não são suportados neste protótipo"); return; } }
                 in.close(); out.close();
                 long dur = 0;
                 if ("video".equals(type)) {
@@ -5774,7 +5775,7 @@ public class MainActivity extends Activity {
                 pendingFile = temp; pendingType = type; pendingName = name; pendingMime = mime;
                 pendingSize = total; pendingDur = dur; pendingContactId = contactId; pendingReply = replyTarget;
                 runOnUiThread(new Runnable() { public void run() { showMediaPreview(); } });
-            } catch (Exception e) { toast("Não consegui ler o arquivo"); }
+            } catch (Exception e) { toast("Não foi possível ler o arquivo"); }
         }});
     }
     final Map<String, Bitmap> thumbCache = new HashMap<String, Bitmap>();
@@ -5898,13 +5899,13 @@ public class MainActivity extends Activity {
         if (!m.optString("text").isEmpty()) body.addView(text(m.optString("text"), 15, FG, false));
         final AlertDialog d = houseDialog("photo".equals(type) ? "Foto" : "video".equals(type) ? "Vídeo"
             : "sticker".equals(type) ? "Figurinha" : "Documento", body);
-        Button open = button("Abrir em outro app", false);
+        Button open = button("Abrir em outro aplicativo", false);
         open.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             try { Intent i = new Intent(Intent.ACTION_VIEW);
                 i.setDataAndType(mediaUri(m), m.optString("mime").isEmpty() ? "*/*" : m.optString("mime"));
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(i);
-            } catch (Exception e) { toast("Nenhum app abriu este arquivo"); }
+            } catch (Exception e) { toast("Nenhum aplicativo abriu este arquivo"); }
         }});
         body.addView(open);
         Button save = button("Salvar em Downloads", false);
@@ -5917,7 +5918,7 @@ public class MainActivity extends Activity {
                 i.putExtra(Intent.EXTRA_STREAM, mediaUri(m));
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(Intent.createChooser(i, "Compartilhar"));
-            } catch (Exception e) { toast("Não consegui compartilhar"); }
+            } catch (Exception e) { toast("Não foi possível compartilhar"); }
         }});
         body.addView(share);
         Button close = button("Fechar", true);
@@ -5949,7 +5950,7 @@ public class MainActivity extends Activity {
                     copyFile(source, new File(dir, name));
                 }
                 toast("Salvo em Downloads");
-            } catch (Exception e) { toast("Não consegui salvar"); }
+            } catch (Exception e) { toast("Não foi possível salvar"); }
         }});
     }
     // Seletor de anexo: balão compacto ancorado no botão do clipe,
@@ -6059,9 +6060,9 @@ public class MainActivity extends Activity {
             panel.addView(loading, new LinearLayout.LayoutParams(-1, dp(252)));
         } else if (files.isEmpty()) {
             TextView empty = text("all".equals(stickerTab)
-                ? "Nenhuma figurinha ainda. Importa um pacote .webp do WhatsApp ou salva uma que te mandarem tocando nela."
+                ? "Nenhuma figurinha ainda. Importe um pacote .webp do WhatsApp ou toque em uma figurinha recebida para salvá-la."
                 : "fav".equals(stickerTab)
-                ? "Nenhuma favorita ainda. Toca numa figurinha da conversa pra salvar, ou segura numa daqui."
+                ? "Nenhuma favorita ainda. Toque em uma figurinha na conversa para salvá-la, ou pressione e segure uma figurinha aqui."
                 : "recent".equals(stickerTab) ? "Nenhuma figurinha usada ainda."
                 : "Pacote vazio.", 14, MUT, false);
             empty.setGravity(Gravity.CENTER); empty.setPadding(dp(16), dp(22), dp(16), dp(22));
@@ -6118,7 +6119,7 @@ public class MainActivity extends Activity {
             });
             panel.addView(grid, new LinearLayout.LayoutParams(-1, dp(252)));
         }
-        TextView hint = text("Todas primeiro, depois Favoritas · mais novas no topo · toque envia · segurar favorita", 11, MUT, false);
+        TextView hint = text("Todas, depois Favoritas · mais recentes no topo · toque para enviar · pressione e segure para favoritar", 11, MUT, false);
         hint.setGravity(Gravity.CENTER); hint.setPadding(0, dp(7), 0, 0);
         panel.addView(hint);
         return panel;
@@ -6148,14 +6149,14 @@ public class MainActivity extends Activity {
         final int count = selectedMsgIds.size();
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
         body.addView(text("Apagar " + count + (count == 1 ? " mensagem selecionada?" : " mensagens selecionadas?")
-            + " Pra todos só vale pras tuas mensagens de até 2 dias; o resto apaga só aqui.", 14, MUT, false));
+            + " A exclusão para todos aplica-se somente às suas mensagens de até 2 dias; as demais serão apagadas somente neste aparelho.", 14, MUT, false));
         final AlertDialog d = houseDialog("Apagar selecionadas?", body);
-        Button everyone = button("Apagar pra todos (onde der)", true);
+        Button everyone = button("Apagar para todos (quando possível)", true);
         everyone.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             d.dismiss(); deleteSelected(c, true);
         }});
         body.addView(everyone);
-        Button me = button("Apagar pra mim", false);
+        Button me = button("Apagar para mim", false);
         me.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             d.dismiss(); deleteSelected(c, false);
         }});
@@ -6195,14 +6196,14 @@ public class MainActivity extends Activity {
             saveAllMessages(all);
             stopSelecting();
             toast((removed + tombstoned) + (removed + tombstoned == 1 ? " mensagem apagada" : " mensagens apagadas")
-                + (tombstoned > 0 ? " · " + tombstoned + " pra todos" : ""));
-        } catch (Exception e) { toast("Não consegui apagar as selecionadas"); }
+                + (tombstoned > 0 ? " · " + tombstoned + " para todos" : ""));
+        } catch (Exception e) { toast("Não foi possível apagar as mensagens selecionadas"); }
         JSONObject cc = contact(cid); if (cc != null) showChat(cc, false);
     }
     void clearConversationDialog(final JSONObject c) {
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(text("Apaga todas as mensagens e arquivos desta conversa neste aparelho. "
-            + "O contato continua, e a outra pessoa não é avisada nem perde a conversa dela.", 14, MUT, false));
+        body.addView(text("Serão apagadas todas as mensagens e arquivos desta conversa neste aparelho. "
+            + "O contato será mantido. O contato não receberá aviso e não perderá a conversa no próprio aparelho.", 14, MUT, false));
         final AlertDialog d = houseDialog("Limpar conversa?", body);
         Button clear = button("Limpar conversa", true);
         clear.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
@@ -6230,7 +6231,7 @@ public class MainActivity extends Activity {
             stopSelecting();
             cancelNotification(cid);
             toast("Conversa limpa neste aparelho");
-        } catch (Exception e) { toast("Não consegui limpar a conversa"); }
+        } catch (Exception e) { toast("Não foi possível limpar a conversa"); }
         JSONObject cc = contact(cid); if (cc != null) showChat(cc, false); else showHome();
     }
     // Opções da conversa: balão compacto ancorado no botão ⋮ do canto,
@@ -6250,7 +6251,7 @@ public class MainActivity extends Activity {
         popup.setAnimationStyle(android.R.style.Animation_Dialog);
         String[] labels = {
             "Personalizar cores e fundo",
-            "Renomear contato (só pra mim)",
+            "Renomear contato (somente neste aparelho)",
             "Selecionar mensagens",
             "Limpar conversa",
             "Dados do contato"
@@ -6269,7 +6270,7 @@ public class MainActivity extends Activity {
                 String cid = c.optString("id");
                 if (action == 0) themeDialog(cid);
                 else if (action == 1) renameContactDialog(contact(cid));
-                else if (action == 2) { startSelecting(c, null); toast("Toca nos balões pra selecionar"); }
+                else if (action == 2) { startSelecting(c, null); toast("Toque nos balões para selecionar"); }
                 else if (action == 3) clearConversationDialog(c);
                 else contactInfoDialog(contact(cid));
             }});
@@ -6359,7 +6360,7 @@ public class MainActivity extends Activity {
                     copy("mensagem", m.optString("text")); toast("Mensagem copiada"); } });
             }
             if ("sticker".equals(m.optString("type"))) {
-                labels.add(isFavoriteSticker(messageFile(m)) ? "Tirar dos favoritos" : "Favoritar figurinha");
+                labels.add(isFavoriteSticker(messageFile(m)) ? "Remover dos favoritos" : "Favoritar figurinha");
                 actions.add(new Runnable() { public void run() { toggleFavoriteSticker(messageFile(m)); } });
             }
             if (!m.optString("type").isEmpty() && !"text".equals(m.optString("type")) && !"voice".equals(m.optString("type"))) {
@@ -6614,12 +6615,12 @@ public class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
         final EditText field = input("Mensagem"); field.setText(m.optString("text"));
         field.setSelection(field.getText().length()); field.setMinLines(2); body.addView(field);
-        body.addView(text("Editar vale por até 15 minutos depois de enviar, igual ao WhatsApp.", 13, MUT, false));
+        body.addView(text("A edição está disponível por até 15 minutos após o envio.", 13, MUT, false));
         final AlertDialog d = houseDialog("Editar mensagem", body);
         Button save = button("Salvar edição", true);
         save.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             final String value = field.getText().toString().trim();
-            if (value.isEmpty()) { toast("Mensagem vazia não salva"); return; }
+            if (value.isEmpty()) { toast("Não é possível salvar uma mensagem vazia"); return; }
             final String cid = c.optString("id");
             boolean queued = "na fila".equals(m.optString("status"));
             updateMessage(cid, m.optString("id"), new MsgEdit() { public void apply(JSONObject mm) throws Exception {
@@ -6645,7 +6646,7 @@ public class MainActivity extends Activity {
         boolean canEveryone = m.optBoolean("mine") && !m.optBoolean("deleted")
             && System.currentTimeMillis() - m.optLong("ts") <= 2L * 86400000L;
         if (canEveryone) {
-            Button everyone = button("Apagar pra todos", true);
+            Button everyone = button("Apagar para todos", true);
             everyone.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                 final String cid = c.optString("id");
                 boolean queued = "na fila".equals(m.optString("status"));
@@ -6660,7 +6661,7 @@ public class MainActivity extends Activity {
             }});
             body.addView(everyone);
         }
-        Button me = button("Apagar pra mim", false);
+        Button me = button("Apagar para mim", false);
         me.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             deleteMessageFile(m); removeMessageLocal(c.optString("id"), m.optString("id")); d.dismiss(); refresh(); } });
         body.addView(me);
@@ -6677,7 +6678,7 @@ public class MainActivity extends Activity {
         body.addView(text("Entregue no aparelho de " + contactName(c) + ": " +
             (m.optLong("deliveredAt") > 0 ? whenLabel(m.optLong("deliveredAt")) : "sem confirmação ainda"), 15, FG, false));
         body.addView(text("Visualizado: " + (m.optLong("readAt") > 0 ? whenLabel(m.optLong("readAt")) :
-            readReceiptsOn() ? "sem confirmação de leitura" : "confirmações de leitura desligadas"), 15, FG, false));
+            readReceiptsOn() ? "sem confirmação de leitura" : "confirmações de leitura desativadas"), 15, FG, false));
         if (!m.optString("type").isEmpty() && !"text".equals(m.optString("type"))) {
             body.addView(text("Arquivo: " + m.optString("fileName") + " · " + formatSize(m.optLong("size")) +
                 (m.optLong("dur") > 0 ? " · " + formatDur(m.optLong("dur")) : ""), 15, FG, false));
@@ -6685,7 +6686,7 @@ public class MainActivity extends Activity {
         if ("voice".equals(m.optString("type"))) {
             body.addView(text("Ouvido: " + (m.optLong("playedAt") > 0 ? whenLabel(m.optLong("playedAt")) : "ainda não ouvido"), 15, FG, false));
         }
-        body.addView(text("Relógio é fila local. Um tique é saída confirmada deste aparelho. Dois cinzas são entrega confirmada pelo outro aparelho. Dois azuis e “visualizado” só quando a pessoa abre a conversa no aparelho dela e a confirmação volta.", 13, MUT, false));
+        body.addView(text("Relógio: mensagem na fila local. Um tique: saída confirmada deste aparelho. Dois tiques cinzas: entrega confirmada pelo aparelho do contato. Dois tiques azuis e “visualizado”: o contato abriu a conversa e a confirmação foi recebida.", 13, MUT, false));
         final AlertDialog d = houseDialog("Dados da mensagem", body);
         Button close = button("Fechar", true);
         close.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); } });
@@ -6705,10 +6706,10 @@ public class MainActivity extends Activity {
         TextView st = text("Conexão: " + connStatus, 14, connStatus.startsWith("conectado") ? GREEN : MUT, false);
         st.setGravity(Gravity.CENTER); body.addView(st);
         if (!c.optString("localName").trim().isEmpty())
-            body.addView(text("Nome no perfil dela: " + c.optString("name"), 13, MUT, false));
+            body.addView(text("Nome no perfil do contato: " + c.optString("name"), 13, MUT, false));
         body.addView(text("Chave: " + prettyId(c.optString("id")), 13, MUT, false));
-        body.addView(text("Endereço direto: " + c.optString("ip") + ":" + c.optInt("port", PORT), 13, MUT, false));
-        body.addView(text("Conversa criptografada de ponta a ponta. Direto quando alcança; em redes diferentes, um relay público cego só repassa o pacote cifrado, sem conta e sem guardar a conversa. Pessoa offline: espera na fila aqui.", 13, MUT, false));
+        body.addView(text("Endereço de conexão direta: " + c.optString("ip") + ":" + c.optInt("port", PORT), 13, MUT, false));
+        body.addView(text("Conversa criptografada de ponta a ponta. Conexão direta quando disponível; em redes diferentes, um relay público repassa o pacote cifrado, sem conta e sem armazenar a conversa. Se o contato estiver offline, as mensagens aguardam na fila neste aparelho.", 13, MUT, false));
         final AlertDialog d = houseDialog("Dados do contato", body);
         Button mute = button(c.optBoolean("muted") ? "Reativar notificações desta conversa" : "Silenciar notificações desta conversa", false);
         mute.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
@@ -6722,7 +6723,7 @@ public class MainActivity extends Activity {
             d.dismiss(); themeDialog(c.optString("id"));
         }});
         body.addView(theme);
-        Button rename = button("Renomear contato (só pra mim)", false);
+        Button rename = button("Renomear contato (somente neste aparelho)", false);
         rename.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             d.dismiss(); renameContactDialog(contact(c.optString("id")));
         }});
@@ -6741,7 +6742,7 @@ public class MainActivity extends Activity {
                 if (conn != null) closeQuiet(conn.socket);
                 cancelNotification(c.optString("id"));
             }
-            d.dismiss(); toast(next ? contactName(c) + " bloqueado" : contactName(c) + " desbloqueado");
+            d.dismiss(); toast(next ? contactName(c) + " · bloqueio ativado" : contactName(c) + " · bloqueio removido");
             showHome();
         }});
         body.addView(block);
@@ -6789,13 +6790,13 @@ public class MainActivity extends Activity {
             if ("onboarding".equals(screen)) updateOnboardingStatus();
             else if ("settings".equals(screen)) showSettings();
             toast(granted ? "Notificações de mensagem permitidas"
-                    : "Sem essa permissão, mensagem nova não avisa na tela");
+                    : "Sem essa permissão, mensagens novas não serão notificadas na tela");
             return;
         }
         if (requestCode == 44) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED)
-                toast("Microfone liberado, segure pra gravar");
-            else toast("Sem microfone não dá pra gravar áudio");
+                toast("Microfone permitido. Segure para gravar");
+            else toast("Sem acesso ao microfone, não é possível gravar áudio");
             return;
         }
         if (requestCode != 43) return;
@@ -6804,13 +6805,13 @@ public class MainActivity extends Activity {
     }
     void cameraDeniedDialog() {
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(text("Sem permissão da câmera não dá pra escanear. Tu ainda pode adicionar a pessoa colando o código do convite.", 15, MUT, false));
-        final AlertDialog d = houseDialog("Câmera não liberada", body);
+        body.addView(text("Sem permissão da câmera, não é possível escanear. Você ainda pode adicionar o contato colando o código do convite.", 15, MUT, false));
+        final AlertDialog d = houseDialog("Câmera não permitida", body);
         Button code = button("Adicionar pelo código", true); code.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); addDialog(); } }); body.addView(code);
-        Button settings = button("Abrir ajustes do app", false); settings.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+        Button settings = button("Abrir ajustes do aplicativo", false); settings.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             d.dismiss();
             try { Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())); startActivity(i); }
-            catch (Exception e) { toast("Não consegui abrir os ajustes"); }
+            catch (Exception e) { toast("Não foi possível abrir os ajustes"); }
         }}); body.addView(settings);
         Button cancel = button("Cancelar", false); cancel.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); } }); body.addView(cancel);
         d.show();
@@ -6822,7 +6823,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(16), dp(14), dp(16), dp(18));
         root.addView(header());
         TextView title = text("Escanear QR", 24, FG, true); title.setPadding(0, dp(18), 0, dp(4)); root.addView(title);
-        root.addView(text("Aponta a câmera pro QR do convite KONEX da outra pessoa.", 14, MUT, false));
+        root.addView(text("Aponte a câmera para o QR do convite KONEX do contato.", 14, MUT, false));
         FrameLayout frame = new FrameLayout(this); frame.setBackground(round(CARD, 26, LINE)); frame.setPadding(dp(8), dp(8), dp(8), dp(8));
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, 0, 1); flp.setMargins(0, dp(14), 0, dp(10)); frame.setLayoutParams(flp);
         qrPreview = new TextureView(this);
@@ -6889,8 +6890,8 @@ public class MainActivity extends Activity {
             if (qrStatus != null) qrStatus.setText("Procurando o QR...");
         } catch (Exception e) {
             stopQrCamera();
-            if (qrStatus != null) qrStatus.setText("Não consegui abrir a câmera. Usa o código do convite.");
-            toast("Não consegui abrir a câmera");
+            if (qrStatus != null) qrStatus.setText("Não foi possível abrir a câmera. Use o código do convite.");
+            toast("Não foi possível abrir a câmera");
         }
     }
     synchronized void stopQrCamera() {
@@ -6931,13 +6932,13 @@ public class MainActivity extends Activity {
                 long now = System.currentTimeMillis();
                 if (now - qrLastInvalidAt > 2500) {
                     qrLastInvalidAt = now;
-                    if (qrStatus != null) qrStatus.setText("Esse QR não é um convite KONEX válido.");
+                    if (qrStatus != null) qrStatus.setText("Este QR não é um convite KONEX válido.");
                     toast("QR não é um convite KONEX válido");
                 }
                 return;
             }
             stopQrCamera();
-            toast(contactName(c) + " adicionado pelo QR");
+            toast(contactName(c) + ": adição concluída pelo QR");
             showChat(c, true); connect(c);
         }});
     }
@@ -6946,9 +6947,9 @@ public class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL); body.setGravity(Gravity.CENTER_HORIZONTAL);
         ImageView q = new ImageView(this); q.setImageBitmap(qr(inviteCode())); q.setBackground(round(FG, 18, 0)); q.setPadding(dp(10), dp(10), dp(10), dp(10));
         body.addView(q, new LinearLayout.LayoutParams(dp(280), dp(280)));
-        TextView note = text("A outra pessoa escaneia este QR em Adicionar pessoa ou usa o código abaixo.", 13, MUT, false);
+        TextView note = text("O contato pode escanear este QR em Adicionar pessoa ou usar o código abaixo.", 13, MUT, false);
         note.setGravity(Gravity.CENTER); body.addView(note);
-        final AlertDialog d = houseDialog("Meu convite", body);
+        final AlertDialog d = houseDialog("Seu convite", body);
         Button copy = button("Copiar código do convite", true); copy.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { copy("convite", inviteCode()); toast("Convite copiado"); } }); body.addView(copy);
         Button share = button("Compartilhar convite", false); share.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             Intent i = new Intent(Intent.ACTION_SEND); i.setType("text/plain"); i.putExtra(Intent.EXTRA_TEXT, inviteCode()); startActivity(Intent.createChooser(i, "Compartilhar convite"));
@@ -6962,7 +6963,7 @@ public class MainActivity extends Activity {
         final AlertDialog d = houseDialog("Adicionar contato", body);
         Button add = button("Adicionar e conectar", true); add.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             JSONObject c = parseInvite(code.getText().toString());
-            if (c == null) { toast("Código inválido ou é o teu próprio convite"); return; }
+            if (c == null) { toast("Código inválido ou correspondente ao seu próprio convite"); return; }
             d.dismiss(); showChat(c, true); connect(c);
         }}); body.addView(add);
         Button close = button("Cancelar", false); close.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); } }); body.addView(close);
@@ -6970,11 +6971,11 @@ public class MainActivity extends Activity {
     }
     void addressDialog(final JSONObject c) {
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(text("Na mesma rede usa o IP local do convite. Em redes diferentes, o relay público cego repassa a conversa criptografada sem conta. Endereço público alcançável ou VPN continua servindo pro direto.", 14, MUT, false));
+        body.addView(text("Na mesma rede, é usado o IP local do convite. Em redes diferentes, um relay público repassa a conversa criptografada, sem conta. Um endereço público acessível ou VPN também pode ser usado para a conexão direta.", 14, MUT, false));
         final EditText ip = input("IP ou nome público"); ip.setText(c.optString("ip")); body.addView(ip);
         final EditText port = input("Porta"); port.setInputType(InputType.TYPE_CLASS_NUMBER); port.setText(String.valueOf(c.optInt("port", PORT))); body.addView(port);
-        final AlertDialog d = houseDialog("Endereço direto", body);
-        Button save = button("Salvar e tentar direto", true); save.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+        final AlertDialog d = houseDialog("Endereço de conexão direta", body);
+        Button save = button("Salvar e tentar conexão direta", true); save.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             try { int p = Integer.parseInt(port.getText().toString().trim());
                 JSONObject updated = upsertContact(c.optString("pub"), c.optString("name"), ip.getText().toString().trim(), p, c.optString("photo"));
                 d.dismiss(); showChat(updated, true); connect(updated);
@@ -7004,12 +7005,12 @@ public class MainActivity extends Activity {
         pencilLp.gravity = Gravity.CENTER;
         badge.addView(pencil, pencilLp);
         body.addView(photoWrap);
-        final EditText name = input("Teu nome"); name.setSingleLine(true);
+        final EditText name = input("Seu nome"); name.setSingleLine(true);
         name.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PERSON_NAME
                 | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         name.setText(profileName()); name.setSelection(name.getText().length()); body.addView(name);
-        final AlertDialog d = houseDialog("Meu perfil", body);
+        final AlertDialog d = houseDialog("Seu perfil", body);
         View.OnClickListener choosePhoto = new View.OnClickListener() { public void onClick(View v) {
             Intent i = new Intent(Intent.ACTION_GET_CONTENT); i.setType("image/*");
             i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -7019,9 +7020,9 @@ public class MainActivity extends Activity {
         badge.setOnClickListener(choosePhoto);
         Button save = button("Salvar nome", true); save.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             String n = name.getText().toString().trim();
-            if (n.isEmpty()) { toast("Adiciona teu nome pra salvar o perfil"); name.requestFocus(); return; }
+            if (n.isEmpty()) { toast("Adicione seu nome para salvar o perfil"); name.requestFocus(); return; }
             if (!prefs.edit().putString("name", n).commit()) {
-                toast("Não consegui salvar teu nome neste aparelho");
+                toast("Não foi possível salvar seu nome neste aparelho");
                 return;
             }
             onboardingNameDraft = n;
@@ -7068,7 +7069,7 @@ public class MainActivity extends Activity {
     }
     void cropPhotoDialog(Bitmap bitmap) {
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(text("Arraste a foto pra posicionar. Aperte com dois dedos ou use a barra pra aproximar.", 14, MUT, false));
+        body.addView(text("Arraste a foto para posicionar. Use o gesto de pinça ou a barra para ajustar o zoom.", 14, MUT, false));
         final CropView crop = new CropView(bitmap);
         int widthDp = Math.round(getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density);
         int cropDp = Math.max(240, Math.min(360, widthDp - 76));
@@ -7098,7 +7099,7 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar bar) {}
         });
         final AlertDialog d = houseDialog("Ajustar foto de perfil", body);
-        Button reset = button("Centralizar de novo", false);
+        Button reset = button("Centralizar novamente", false);
         reset.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { crop.reset(); } });
         body.addView(reset);
         Button save = button("Salvar foto", true);
@@ -7110,9 +7111,9 @@ public class MainActivity extends Activity {
                 // Commit síncrono pelo mesmo motivo do nome: foto
                 // editada fica gravada antes de atualizar/fechar.
                 if (!prefs.edit().putString("photo", b64(out.toByteArray())).commit())
-                    throw new IOException("não gravou a foto");
+                    throw new IOException("não foi possível gravar a foto");
                 broadcastProfile(); d.dismiss(); toast("Foto atualizada"); showSettings();
-            } catch (Exception e) { toast("Não consegui salvar a foto"); }
+            } catch (Exception e) { toast("Não foi possível salvar a foto"); }
         }});
         body.addView(save);
         Button cancel = button("Cancelar", false);
@@ -7125,7 +7126,7 @@ public class MainActivity extends Activity {
         if (res != RESULT_OK || data == null) return;
         if (req == 42 && data.getData() != null) {
             try { cropPhotoDialog(loadBitmapForCrop(data.getData())); }
-            catch (Exception e) { toast("Não consegui ler a foto"); showSettings(); }
+            catch (Exception e) { toast("Não foi possível ler a foto"); showSettings(); }
         } else if (req == 55 && data.getData() != null) {
             saveChatBgImage(data.getData());
         } else if ((req == 51 || req == 52 || req == 53) && data.getData() != null && openChatId != null) {
@@ -7162,12 +7163,12 @@ public class MainActivity extends Activity {
     String updateStatusText() {
         if (pendingDownloadedApk() != null)
             return "Atualização v" + prefs.getString("update_pending_version", "")
-                    + "-teste já baixada e conferida. Toque em Instalar atualização.";
+                    + "-teste já baixada e verificada. Toque em Instalar atualização.";
         String ver = prefs.getString("update_avail_version", "");
         if (!ver.isEmpty() && UpdateCheckReceiver.compareVersions(ver, appVersionName()) > 0)
             return "Atualização v" + ver + "-teste disponível no GitHub (protótipo em testes).";
-        return "O KONEX busca atualização no GitHub 2 vezes ao dia e avisa aqui. "
-                + "Também dá pra buscar agora no botão abaixo. Versão atual: v"
+        return "O KONEX verifica atualizações no GitHub 2 vezes ao dia e notifica neste aparelho. "
+                + "Também é possível buscar agora no botão abaixo. Versão atual: v"
                 + appVersionName() + ".";
     }
     void openUpdateFromNotification() {
@@ -7340,8 +7341,8 @@ public class MainActivity extends Activity {
                 if (!fOk) {
                     if (manual) {
                         if (updateStatusView != null) updateStatusView.setText(
-                                "Não deu pra buscar agora. Confira a internet e tente de novo.");
-                        showUpdateButtonResult("Não deu pra buscar. Toque pra tentar de novo");
+                                "Não foi possível buscar atualizações agora. Verifique sua conexão com a internet e tente novamente.");
+                        showUpdateButtonResult("Não foi possível buscar. Toque para tentar novamente");
                     } else refreshUpdateButton();
                     return;
                 }
@@ -7430,7 +7431,7 @@ public class MainActivity extends Activity {
     void requestInstallPermission() {
         aguardandoPermissaoInstalar = true;
         try {
-            toast("Permita instalar apps pelo KONEX para concluir a atualização.");
+            toast("Permita a instalação de aplicativos pelo KONEX para concluir a atualização.");
             startActivity(new Intent(android.provider.Settings
                     .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + getPackageName())));
@@ -7439,7 +7440,7 @@ public class MainActivity extends Activity {
     void startUpdateDownload(final String url, String assetName,
                              final String version, final long expectedSize) {
         if (!updateDownloading.compareAndSet(false, true)) {
-            toast("A atualização já está baixando. Aguarde terminar.");
+            toast("A atualização já está sendo baixada. Aguarde a conclusão.");
             return;
         }
         final String name = (assetName == null || assetName.isEmpty())
@@ -7464,7 +7465,7 @@ public class MainActivity extends Activity {
                 final long cap = expectedSize > 0
                         ? Math.min(expectedSize, UPDATE_MAX_BYTES) : UPDATE_MAX_BYTES;
                 if (expectedSize > UPDATE_MAX_BYTES)
-                    throw new Exception("atualização maior que o esperado do KONEX");
+                    throw new Exception("atualização maior que o limite esperado para o KONEX");
                 File dir = new File(getCacheDir(), "updates");
                 if (!dir.exists()) dir.mkdirs();
                 File out = new File(dir, name);
@@ -7478,7 +7479,7 @@ public class MainActivity extends Activity {
                     throw new Exception("HTTP " + c.getResponseCode());
                 long total = c.getContentLength();
                 if (total > cap)
-                    throw new Exception("tamanho anunciado acima do teto");
+                    throw new Exception("tamanho anunciado acima do limite");
                 InputStream in = c.getInputStream();
                 FileOutputStream fos = new FileOutputStream(part);
                 byte[] buf = new byte[65536]; long done = 0; int n, lastPct = -1;
@@ -7486,7 +7487,7 @@ public class MainActivity extends Activity {
                     if (done + n > cap) {
                         try { fos.close(); } catch (Exception ignored) {}
                         try { in.close(); } catch (Exception ignored) {}
-                        throw new Exception("download passou do teto");
+                        throw new Exception("download excedeu o limite");
                     }
                     fos.write(buf, 0, n); done += n;
                     final int pp = total > 0 ? (int) (done * 100 / total) : -1;
@@ -7505,7 +7506,7 @@ public class MainActivity extends Activity {
                     throw new Exception("tamanho diferente do GitHub");
                 if (!apkCompativel(part)) throw new Exception("arquivo incompatível");
                 try { out.delete(); } catch (Exception ignored) {}
-                if (!part.renameTo(out)) throw new Exception("não foi possível guardar o APK");
+                if (!part.renameTo(out)) throw new Exception("não foi possível armazenar o APK");
                 part = null; pendingUpdateFile = out;
                 prefs.edit().putString("update_pending_version", version)
                         .putString("update_pending_name", name)
@@ -7523,8 +7524,8 @@ public class MainActivity extends Activity {
                     updateDownloading.set(false);
                     try { d.dismiss(); } catch (Exception ignored) {}
                     refreshUpdateButton();
-                    showUpdateButtonResult("Não deu pra baixar. Toque pra tentar de novo");
-                    toast("Não foi possível baixar a atualização. Tente de novo pelo botão no fim da aba de perfil.");
+                    showUpdateButtonResult("Não foi possível baixar. Toque para tentar novamente");
+                    toast("Não foi possível baixar a atualização. Tente novamente pelo botão no fim da aba de perfil.");
                 }});
             } finally {
                 if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
@@ -7564,28 +7565,28 @@ public class MainActivity extends Activity {
     String diagnostic() {
         return "KONEX " + version() + "\naba=" + tab + "\nidentidade=" + prettyId(myId) + "\ndireto=" + localIp() + ":" + PORT +
             "\ncontatos=" + contacts().length() + " conexõesDiretas=" + conns.size() +
-            "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com retry curto e carimbada nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) só pelos 2 brokers mais rápidos pela latência medida pra não congestionar o relay público, recebimento com prioridade pra pacote pequeno, hello de rotina 4min com foto até o contato confirmar que tem (profile-ack; quem não tem pede o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa sem guardar; relay primeiro, direto oportunista" : "desligado nas configurações; só direto e fila local") +
+            "\ncriptografia=ECDH P-256 + AES-GCM (segredo em cache por contato)\nrelay=" + (relayOn() ? relayStatus + "; público anônimo TLS (HiveMQ/EMQX/ConnectMQ/Mosquitto), conexões persistentes em paralelo com ping/watchdog e reconexão rápida, texto/controle sem esperar PUBACK (mídia espera como fluxo), presença urgente (abrir/fechar/enviar/conectar relay) com nova tentativa curta e registro nas mensagens, pacote pequeno (mensagem/entregue/visualizado/confirmações/presença/digitando) somente pelos 2 brokers mais rápidos pela latência medida para não congestionar o relay público, recebimento com prioridade para pacote pequeno, hello de rotina a cada 4min com foto até o contato confirmar o recebimento (profile-ack; quem não a possui solicita o perfil), latências=" + relayLatencies() + " pendentes=" + pendingCount() + ", tópico com hash da chave do par, pacote cifrado, sessão limpa, sem armazenamento; relay primeiro, direto oportunista" : "desativado nas configurações; somente conexão direta e fila local") +
             "\naparência=cores dos balões e fundo global ou por conversa, imagem de fundo com escurecimento, contraste automático" +
-            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, no que ela não tem, pela Noto Color Emoji CBDT incorporada (tablet Android 10 não mostra cápsula vazia nem retângulo com risco), reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem pra baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde citando e pra fora encaminha (meu balão: esquerda responde, direita encaminha; da pessoa: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis igual texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato só local, digitando" +
+            "\nchat=cabeçalho online/offline pela presença em primeiro plano, teclado com insets IME estáveis e última mensagem ancorada, status na fila/enviada/entregue/visualizado/ouvido sincronizado no mesmo instante no balão, no cabeçalho embaixo do nome e na prévia da lista de contatos, sem reconstruir a conversa nem esperar o teclado fechar (relógio fila, 1 saída, 2 cinzas entrega, 2 azuis leitura), emojis pela fonte do aparelho e, nos ausentes, pela Noto Color Emoji CBDT incorporada, reações com botão Mais abrindo balão de todos os emojis por categorias laterais e rolagem para baixo (toque longo abre tons de pele), ack por direto+relay e estado sem rebaixar, deslizar em qualquer ponto da linha da mensagem em direção ao centro responde com citação e para fora encaminha (balão próprio: esquerda responde, direita encaminha; balão do contato: direita responde, esquerda encaminha), teclado continua aberto depois de enviar e em reconstrução da mesma conversa no tablet (foco/cursor/teclado restaurados, teclado abrindo/fechando não reconstrói a página, detecção de teclado também no Android 10), menu da mensagem em balão compacto ancorado, reações visíveis na cápsula embaixo do balão, editar 15min, apagar, selecionar e apagar em lote (voz/mídia/figurinha/documento selecionáveis como texto, controles internos alternam seleção), limpar conversa, opções no canto superior, renomear contato somente localmente, digitando" +
             "\nlayout=" + (wideLandscape() ? "tablet paisagem duas colunas (contatos 380dp + conversa)" : "uma coluna") +
-            "\nnavegacao=contatos/mensagens parseados em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa decodifica fora da thread da tela e entra no lugar, ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela" +
+            "\nnavegacao=contatos/mensagens analisados e mantidos em cache (navegar entre abas/conversas não relê o JSON inteiro), foto de perfil e miniatura de mídia em cache, figurinha da conversa é decodificada fora da thread da interface e inserida no local, ordenação dos contatos sem reler mensagens a cada comparação, tocar na aba já aberta não reconstrói a tela" +
             "\nconfirmaçõesLeitura=" + (readReceiptsOn() ? "ligadas" : "desligadas") +
             "\nvibração=receber " + (notifVibrateOn() ? "ligada (padrão duplo)" : "desligada") + ", enviar " + (sendVibrateOn() ? "ligada (curta)" : "desligada") + ", gestos " + (gestureVibrateOn() ? "ligados (deslizar, segurar, selecionar e gravar áudio)" : "desligados") +
-                        "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (antes 22050Hz/32kbps abafava)" +
-            "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar numa figurinha da conversa abre balão compacto ancorado pra salvar nos favoritos, encaminhar ou responder; importa .webp e .zip grande em streaming, pacotes de 30, progresso e cancelar" +
-            "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso honesto (arquivo completo no aparelho some com o loading e mostra a miniatura no lugar, mesmo com teclado aberto) e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
-                        "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e bolinha verde só com o KONEX aberto em primeiro plano, offline fora dele; segundo plano, direto e relay não acendem; sem confirmação apaga em 45s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
-            "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ligado, aviso escondido com o app aberto e mínimo silencioso com ele fechado, motor sem tela no boot/atualização/restart" : "desligado; só recebe com o app aberto") +
+                        "\nvoz=segurar grava, deslizar cancela, subir trava, onda, velocidade 1x/1,5x/2x, ouvido, gravação AAC 48kHz/96kbps mono (anteriormente 22050Hz/32kbps)" +
+            "\nfigurinhas=aba Todas primeiro, Favoritas depois, Recentes e pacotes (ícone da bandeja é a primeira figurinha do pacote); grade virtualizada com miniaturas assíncronas em cache e lista em cache por aba, ordenada pela data da figurinha (mais novas em cima, mais antigas embaixo; importação do zip guarda a data original); tocar em uma figurinha da conversa abre balão compacto ancorado para salvar nos favoritos, encaminhar ou responder; importação de .webp e de .zip grande em streaming, pacotes de 30, progresso e cancelar" +
+            "\nmidia=seletor de anexo em balão compacto ancorado no clipe (celular e tablet), foto/vídeo/documento com legenda, prévia, progresso real (arquivo completo no aparelho remove o indicador de carregamento e exibe a miniatura no local, mesmo com o teclado aberto) e cancelamento, até 100 MB no direto e 32 MB pelo relay" +
+                        "\npresença=online imediato ao abrir/enviar/conectar (urgente por direto+todos os relays, retry 0,7s/2,2s, sessão+sequência contra pacote atrasado), online no cabeçalho e indicador verde somente com o KONEX aberto em primeiro plano, offline fora de primeiro plano; segundo plano, conexão direta e relay não ativam o indicador; sem confirmação, o estado expira em 45s; esta tela=" + (appForeground ? "aberta" : "fora de primeiro plano") +
+            "\nsegundoPlano=" + (backgroundEnabled() ? "serviço em primeiro plano remoteMessaging ativado, aviso oculto com o aplicativo aberto e mínimo silencioso com o aplicativo fechado, processo sem interface na inicialização do aparelho, após atualização e em reinícios" : "desativado; recebimento somente com o aplicativo aberto") +
             "\nnotificações=" + (notifOn() ? "ligadas" : "desligadas") +
             " nome=" + notifNameOn() + " prévia=" + notifPreviewOn() + " foto=" + notifPhotoOn() +
-            "\natualização=GitHub thianmatos/KONEX, busca automática 2x/dia e manual no último botão da aba de perfil, janela de atualização com baixar/instalar dentro do app, protótipo em testes longe de pronto" +
-            "\nperfil=nome " + (hasProfileName() ? "configurado pela pessoa" : "pendente; primeiro uso pede o próprio nome, sem nome padrão")
+            "\natualização=GitHub thianmatos/KONEX, busca automática 2x/dia e manual no último botão da aba de perfil, janela de atualização com download e instalação dentro do aplicativo, protótipo em testes longe de pronto" +
+            "\nperfil=nome " + (hasProfileName() ? "configurado" : "pendente; o primeiro uso solicita o nome de perfil, sem nome padrão")
             + ", foto " + (profilePhoto().isEmpty() ? "sem foto" : "configurada")
-            + "; nome/foto editados gravam com commit síncrono e atualização por cima preserva os dois" +
-            "\npermissõesIniciais=" + (prefs.getBoolean("onboardingPermissionsDone", false) ? "onboarding concluído" : "onboarding pendente")
+            + "; nome/foto editados são gravados com commit síncrono e preservados na atualização por cima" +
+            "\npermissõesIniciais=" + (prefs.getBoolean("onboardingPermissionsDone", false) ? "configuração inicial concluída" : "configuração inicial pendente")
             + "; notificaçõesAndroid=" + (notificationsAllowed() ? "permitidas" : "bloqueadas")
             + "; avisoPermanente=" + backgroundChannelStateText() +
-            "\nrecebimento=sem FCM/conta: serviço em primeiro plano mantém relay/direto com app fechado e notifica mensagem nova (ícone da barra é o logo do KONEX, abrir a conversa apaga a notificação); aviso mínimo secreto/importância mínima com o app fechado é exigência do Android sem FCM (escondido com ele aberto; Samsung pode mostrar na cortina, dá pra desligar só a categoria Recebimento em segundo plano nas configurações sem perder Mensagens); forçar parada ou desligar nas configurações volta a só receber ao abrir" + "\nescanearQR=" + (checkSelfPermission("android.permission.CAMERA") == PackageManager.PERMISSION_GRANTED ? "câmera liberada" : "câmera não liberada; código continua disponível");
+            "\nrecebimento=sem FCM/conta: serviço em primeiro plano mantém relay/conexão direta com o aplicativo fechado e notifica mensagens novas (ícone da barra: logo do KONEX; abrir a conversa remove a notificação); aviso mínimo sem conteúdo visível e de importância mínima com o aplicativo fechado é exigência do Android sem FCM (oculto com o aplicativo aberto; alguns aparelhos podem exibi-lo na cortina; é possível desativar somente a categoria Recebimento em segundo plano nas configurações, sem perder Mensagens); forçar a parada ou desativar nas configurações faz o recebimento ocorrer somente ao abrir o aplicativo" + "\nescanearQR=" + (checkSelfPermission("android.permission.CAMERA") == PackageManager.PERMISSION_GRANTED ? "câmera liberada" : "câmera não liberada; código continua disponível");
     }
     @Override public void onBackPressed() {
         if (recording) { cancelRecording(); }

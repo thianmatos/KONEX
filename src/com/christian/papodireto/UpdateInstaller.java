@@ -40,8 +40,8 @@ public final class UpdateInstaller {
         long last = prefs(app).getLong(PREF_LAST_ATTEMPT, 0);
         if (installing.get() && now - last > STALE_MS) installing.set(false);
         if (now - last < MIN_INTERVAL_MS) {
-            toast(app, "A instalação já foi tentada agora há pouco. "
-                    + "Aguarde um minuto e toque de novo se precisar.");
+            toast(app, "Uma tentativa de instalação foi feita recentemente. "
+                    + "Aguarde um minuto e tente novamente, se necessário.");
             return;
         }
         if (!installing.compareAndSet(false, true)) {
@@ -74,7 +74,7 @@ public final class UpdateInstaller {
                 while ((n = in.read(buf)) > 0) {
                     written += n;
                     if (written > apk.length())
-                        throw new Exception("arquivo cresceu durante a instalação");
+                        throw new Exception("arquivo foi alterado durante a instalação");
                     out.write(buf, 0, n);
                 }
                 in.close(); session.fsync(out); out.close();
@@ -88,7 +88,7 @@ public final class UpdateInstaller {
                 try { if (session != null) session.abandon(); } catch (Exception ignored) {}
                 abandonOwnSessions(app); clearInstalling();
                 fail(app, "Não foi possível iniciar a instalação (" + e.getMessage()
-                        + "). A atualização continua baixada: toque em Instalar atualização pra tentar de novo.");
+                        + "). A atualização continua baixada. Toque em Instalar atualização para tentar novamente.");
             }
         }}, "konex-update-install").start();
     }

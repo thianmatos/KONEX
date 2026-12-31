@@ -43,9 +43,9 @@ final class UpdateNotifier {
     static void onUpdateFailed(Context ctx, boolean cancelled) {
         try { prefs(ctx).edit().remove(PREF_TARGET).remove(PREF_DONE_PENDING).commit(); }
         catch (Exception ignored) {}
-        post(ctx, "Atualização mal sucedida", cancelled
-                ? "A instalação foi cancelada. Toque para abrir o KONEX e tentar de novo quando quiser."
-                : "Não foi possível concluir a atualização. Toque para abrir o KONEX e tentar de novo.",
+        post(ctx, "Atualização não concluída", cancelled
+                ? "A instalação foi cancelada. Toque para abrir o KONEX e tentar novamente."
+                : "Não foi possível concluir a atualização. Toque para abrir o KONEX e tentar novamente.",
                 Notification.CATEGORY_ERROR);
     }
     static void onUpdateCompleted(Context ctx) {
@@ -116,7 +116,7 @@ final class UpdateNotifier {
                         CANAL, "Resultado da atualização",
                         NotificationManager.IMPORTANCE_HIGH);
                 canal.setDescription("Aviso flutuante de \"Atualização concluída\" "
-                        + "ou \"Atualização mal sucedida\".");
+                        + "ou \"Atualização não concluída\".");
                 Uri som = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
                 if (som != null) canal.setSound(som, new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_NOTIFICATION)

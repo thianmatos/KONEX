@@ -144,7 +144,7 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
                     ? new Notification.Builder(ctx, canalId) : new Notification.Builder(ctx);
             b.setSmallIcon(R.drawable.logo_app)
                     .setContentTitle("KONEX v" + ver + "-teste disponível")
-                    .setContentText("Protótipo em testes. Toque para abrir e atualizar quando quiser.")
+                    .setContentText("Protótipo em testes. Toque para abrir e atualizar.")
                     .setContentIntent(pi).setAutoCancel(true);
             nm.notify(47773, b.build());
             p.edit().putString("update_notified_version", ver).apply();

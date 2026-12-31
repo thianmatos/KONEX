@@ -95,7 +95,7 @@ public class KonexService extends Service {
         try { nm.deleteNotificationChannel("background_min2"); } catch (Exception ignored) {}
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, "Recebimento em segundo plano", NotificationManager.IMPORTANCE_MIN);
-        channel.setDescription("Aviso mínimo exigido pelo Android pra manter o KONEX recebendo com o app fechado");
+        channel.setDescription("Aviso mínimo exigido pelo Android para manter o recebimento de mensagens com o aplicativo fechado");
         channel.setSound(null, null);
         channel.enableVibration(false);
         channel.setVibrationPattern(new long[]{0});
