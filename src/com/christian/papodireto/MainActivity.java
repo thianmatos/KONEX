@@ -70,7 +70,9 @@ public class MainActivity extends Activity {
     }};
     // Onboarding de permissões iniciais: estados atualizados no lugar
     // ao voltar dos ajustes do Android, sem reconstruir a tela.
-    TextView onboardingNotifStatus, onboardingHideStatus, onboardingBatteryStatus;
+    TextView onboardingNameStatus, onboardingNotifStatus, onboardingHideStatus, onboardingBatteryStatus;
+    EditText onboardingNameInput;
+    String onboardingNameDraft = "";
     Button onboardingNotifButton, onboardingBatteryButton;
     final Map<String,String> drafts = new ConcurrentHashMap<String,String>();
     final Map<String,Long> typingUntil = new ConcurrentHashMap<String,Long>();
@@ -211,7 +213,7 @@ public class MainActivity extends Activity {
         engineOwner = this;
         String openId = getIntent() == null ? null : getIntent().getStringExtra("openChatId");
         JSONObject openContact = openId == null ? null : contact(openId);
-        if (openContact != null) { showChat(openContact, true); connect(openContact); }
+        if (openContact != null && hasProfileName()) { showChat(openContact, true); connect(openContact); }
         else showSplash();
         if (!running) startNetwork();
         repairReadReceiptsV11();
@@ -227,7 +229,10 @@ public class MainActivity extends Activity {
         setIntent(intent);
         String openId = intent == null ? null : intent.getStringExtra("openChatId");
         JSONObject openContact = openId == null ? null : contact(openId);
-        if (openContact != null) { showChat(openContact, true); connect(openContact); }
+        if (!hasProfileName()) {
+            if ("onboarding".equals(screen)) updateOnboardingStatus(); else showOnboarding();
+        }
+        else if (openContact != null) { showChat(openContact, true); connect(openContact); }
         else if (intent != null && intent.getBooleanExtra("openUpdate", false))
             openUpdateFromNotification();
     }
@@ -481,7 +486,11 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return "????"; }
     }
     static String prettyId(String id) { StringBuilder s = new StringBuilder(); for (int i = 0; i < id.length(); i += 4) { if (i > 0) s.append(' '); s.append(id.substring(i, Math.min(i + 4, id.length()))); } return s.toString(); }
-    String profileName() { return prefs.getString("name", "Christian"); }
+    String profileName() {
+        String name = prefs == null ? "" : prefs.getString("name", "");
+        return name == null ? "" : name.trim();
+    }
+    boolean hasProfileName() { return !profileName().isEmpty(); }
     String profilePhoto() { return prefs.getString("photo", ""); }
     String localIp() {
         try { Enumeration<NetworkInterface> e = NetworkInterface.getNetworkInterfaces();
@@ -1910,22 +1919,47 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
-    // ---------- permissões iniciais (onboarding) ----------
-    // Na primeira abertura (e uma vez ao atualizar pra esta versão),
-    // as permissões são pedidas dentro do app, com explicação, em vez
-    // de um pedido solto do Android. O passo de esconder o aviso
-    // permanente leva direto à categoria certa nos ajustes: o Android
-    // não deixa o próprio app esconder esse aviso, só a pessoa pode.
+    // ---------- nome e permissões iniciais (onboarding) ----------
+    // Na primeira abertura, cada pessoa informa o próprio nome: não
+    // existe nome padrão de perfil. Quem atualizou de uma versão que
+    // ainda não tinha nome salvo também passa por esta tela uma vez,
+    // sem perder identidade, contatos ou mensagens. As permissões são
+    // pedidas dentro do app, com explicação, em vez de um pedido solto
+    // do Android. O passo de esconder o aviso permanente leva direto à
+    // categoria certa nos ajustes: o Android não deixa o próprio app
+    // esconder esse aviso, só a pessoa pode.
     boolean needsOnboarding() {
-        return prefs != null && !prefs.getBoolean("onboardingPermissionsDone", false);
+        return prefs != null && (!hasProfileName()
+                || !prefs.getBoolean("onboardingPermissionsDone", false));
     }
     void showAfterSplash() {
         if (needsOnboarding()) showOnboarding(); else showHome();
     }
     void finishOnboarding() {
-        prefs.edit().putBoolean("onboardingPermissionsDone", true).apply();
+        String name = onboardingNameInput == null
+                ? onboardingNameDraft.trim()
+                : onboardingNameInput.getText().toString().trim();
+        if (name.isEmpty() && onboardingNameInput == null) name = profileName();
+        if (name.isEmpty()) {
+            toast("Adiciona teu nome pra entrar no KONEX");
+            updateOnboardingStatus();
+            if (onboardingNameInput != null) onboardingNameInput.requestFocus();
+            return;
+        }
+        // Commit síncrono: nome editado precisa estar gravado antes de
+        // qualquer atualização/fechamento, sem depender da fila do apply.
+        // A foto existente não é tocada aqui e continua preservada.
+        if (!prefs.edit().putString("name", name)
+                .putBoolean("onboardingPermissionsDone", true).commit()) {
+            toast("Não consegui salvar teu nome neste aparelho");
+            return;
+        }
+        onboardingNameDraft = name;
+        onboardingNameInput = null;
+        onboardingNameStatus = null;
         onboardingNotifStatus = null; onboardingHideStatus = null; onboardingBatteryStatus = null;
         onboardingNotifButton = null; onboardingBatteryButton = null;
+        broadcastProfile();
         showHome();
     }
     boolean notificationsAllowed() {
@@ -2023,6 +2057,15 @@ public class MainActivity extends Activity {
         } catch (Exception e) { toast("Não consegui abrir o ajuste de bateria"); }
     }
     void updateOnboardingStatus() {
+        if (onboardingNameStatus != null) {
+            String name = onboardingNameInput == null
+                    ? onboardingNameDraft.trim()
+                    : onboardingNameInput.getText().toString().trim();
+            onboardingNameStatus.setText(name.isEmpty()
+                    ? "Estado agora: falta teu nome. Ele aparece no teu perfil e no convite."
+                    : "Estado agora: nome pronto pra salvar.");
+            onboardingNameStatus.setTextColor(name.isEmpty() ? MUT : GREEN);
+        }
         if (onboardingNotifStatus != null) {
             boolean allowed = notificationsAllowed();
             onboardingNotifStatus.setText(allowed
@@ -2071,10 +2114,36 @@ public class MainActivity extends Activity {
         root.addView(header());
         TextView title = text("Antes de começar", 26, FG, true);
         title.setPadding(0, dp(20), 0, dp(4)); root.addView(title);
-        root.addView(text("Três ajustes rápidos pra mensagem cair e avisar com o app fechado, sem conta e sem servidor de push. Dá pra pular e fazer depois em Perfil e configurações.", 15, MUT, false));
+        root.addView(text("Primeiro teu nome, depois três ajustes rápidos pra mensagem cair e avisar com o app fechado, sem conta e sem servidor de push. Os ajustes dá pra pular e fazer depois em Perfil e configurações.", 15, MUT, false));
+
+        if (onboardingNameInput != null)
+            onboardingNameDraft = onboardingNameInput.getText().toString();
+        LinearLayout nameStep = card();
+        nameStep.addView(text("1 · Adicionar teu nome", 18, FG, true));
+        nameStep.addView(text("É o nome que aparece no teu perfil, no convite e pras pessoas que conversarem contigo. Cada pessoa usa o próprio nome; não vem nenhum nome preenchido.", 14, MUT, false));
+        onboardingNameInput = input("Teu nome");
+        onboardingNameInput.setSingleLine(true);
+        onboardingNameInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+                | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        onboardingNameInput.setText(onboardingNameDraft.trim().isEmpty()
+                ? profileName() : onboardingNameDraft);
+        onboardingNameInput.setSelection(onboardingNameInput.getText().length());
+        onboardingNameInput.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable s) {
+                onboardingNameDraft = s.toString();
+                updateOnboardingStatus();
+            }
+        });
+        nameStep.addView(onboardingNameInput);
+        onboardingNameStatus = text("", 13, MUT, false);
+        nameStep.addView(onboardingNameStatus);
+        root.addView(nameStep);
 
         LinearLayout step1 = card();
-        step1.addView(text("1 · Permitir notificações de mensagem", 18, FG, true));
+        step1.addView(text("2 · Permitir notificações de mensagem", 18, FG, true));
         step1.addView(text("É só o aviso de mensagem nova, com foto e prévia do jeito que tu escolher nas configurações. Sem essa permissão, a mensagem chega em silêncio e tu só vê ao abrir o KONEX.", 14, MUT, false));
         onboardingNotifStatus = text("", 13, MUT, false);
         step1.addView(onboardingNotifStatus);
@@ -2086,7 +2155,7 @@ public class MainActivity extends Activity {
         root.addView(step1);
 
         LinearLayout step2 = card();
-        step2.addView(text("2 · Esconder o aviso \u201cRecebendo mensagens\u201d", 18, FG, true));
+        step2.addView(text("3 · Esconder o aviso \u201cRecebendo mensagens\u201d", 18, FG, true));
         step2.addView(text("Pra receber com o app fechado sem push do Google, o Android exige um aviso permanente mínimo. O KONEX não pode esconder esse aviso sozinho, só tu pode, na categoria dele. Desligar a categoria não desliga o recebimento nem as notificações de mensagem.", 14, MUT, false));
         step2.addView(text("1. Toca no botão abaixo: ele abre direto a categoria certa nos ajustes do Android.\n2. Desliga só \u201cRecebimento em segundo plano\u201d (ou põe em silencioso/minimizado).\n3. Volta pro KONEX. Não desliga \u201cMensagens\u201d nem as notificações do app inteiro.", 14, FG, false));
         onboardingHideStatus = text("", 13, MUT, false);
@@ -2099,7 +2168,7 @@ public class MainActivity extends Activity {
         root.addView(step2);
 
         LinearLayout step3 = card();
-        step3.addView(text("3 · Liberar a bateria (opcional)", 18, FG, true));
+        step3.addView(text("4 · Liberar a bateria (opcional)", 18, FG, true));
         step3.addView(text("Alguns aparelhos, principalmente Samsung, fecham apps em segundo plano pra economizar bateria. Liberar o KONEX ajuda a mensagem cair na hora com o app fechado.", 14, MUT, false));
         onboardingBatteryStatus = text("", 13, MUT, false);
         step3.addView(onboardingBatteryStatus);
@@ -2113,7 +2182,7 @@ public class MainActivity extends Activity {
         Button done = button("Concluir e entrar no KONEX", true);
         done.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { finishOnboarding(); } });
         root.addView(done);
-        Button skip = button("Agora não, entrar no KONEX", false);
+        Button skip = button("Pular os ajustes e entrar no KONEX", false);
         skip.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { finishOnboarding(); } });
         root.addView(skip);
         footer(root);
@@ -2417,7 +2486,7 @@ public class MainActivity extends Activity {
         LinearLayout prow = new LinearLayout(this); prow.setOrientation(LinearLayout.HORIZONTAL); prow.setGravity(Gravity.CENTER_VERTICAL);
         prow.addView(avatar(profileName(), profilePhoto(), 72));
         LinearLayout pcol = new LinearLayout(this); pcol.setOrientation(LinearLayout.VERTICAL); pcol.setPadding(dp(14), 0, 0, 0);
-        pcol.addView(text(profileName(), 22, FG, true));
+        pcol.addView(text(hasProfileName() ? profileName() : "Adicionar teu nome", 22, FG, true));
         pcol.addView(text("Minha chave: " + prettyId(myId), 13, MUT, false));
         statusView = text(conns.isEmpty() ? "Direto ativo em " + localIp() + ":" + PORT : conns.size() + " conexão direta aberta", 13, GREEN, false);
         pcol.addView(statusView); prow.addView(pcol, new LinearLayout.LayoutParams(0, -2, 1)); profile.addView(prow);
@@ -6277,7 +6346,11 @@ public class MainActivity extends Activity {
         pencilLp.gravity = Gravity.CENTER;
         badge.addView(pencil, pencilLp);
         body.addView(photoWrap);
-        final EditText name = input("Teu nome"); name.setText(profileName()); body.addView(name);
+        final EditText name = input("Teu nome"); name.setSingleLine(true);
+        name.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+                | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        name.setText(profileName()); name.setSelection(name.getText().length()); body.addView(name);
         final AlertDialog d = houseDialog("Meu perfil", body);
         View.OnClickListener choosePhoto = new View.OnClickListener() { public void onClick(View v) {
             Intent i = new Intent(Intent.ACTION_GET_CONTENT); i.setType("image/*");
@@ -6287,7 +6360,13 @@ public class MainActivity extends Activity {
         photoWrap.setOnClickListener(choosePhoto);
         badge.setOnClickListener(choosePhoto);
         Button save = button("Salvar nome", true); save.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            String n = name.getText().toString().trim(); if (!n.isEmpty()) prefs.edit().putString("name", n).apply();
+            String n = name.getText().toString().trim();
+            if (n.isEmpty()) { toast("Adiciona teu nome pra salvar o perfil"); name.requestFocus(); return; }
+            if (!prefs.edit().putString("name", n).commit()) {
+                toast("Não consegui salvar teu nome neste aparelho");
+                return;
+            }
+            onboardingNameDraft = n;
             broadcastProfile(); d.dismiss(); showSettings();
         }}); body.addView(save);
         Button close = button("Fechar", false); close.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { d.dismiss(); } }); body.addView(close);
@@ -6370,7 +6449,10 @@ public class MainActivity extends Activity {
                 Bitmap small = crop.croppedBitmap();
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 small.compress(Bitmap.CompressFormat.JPEG, 84, out);
-                prefs.edit().putString("photo", b64(out.toByteArray())).apply();
+                // Commit síncrono pelo mesmo motivo do nome: foto
+                // editada fica gravada antes de atualizar/fechar.
+                if (!prefs.edit().putString("photo", b64(out.toByteArray())).commit())
+                    throw new IOException("não gravou a foto");
                 broadcastProfile(); d.dismiss(); toast("Foto atualizada"); showSettings();
             } catch (Exception e) { toast("Não consegui salvar a foto"); }
         }});
@@ -6815,6 +6897,9 @@ public class MainActivity extends Activity {
             "\nnotificações=" + (notifOn() ? "ligadas" : "desligadas") +
             " nome=" + notifNameOn() + " prévia=" + notifPreviewOn() + " foto=" + notifPhotoOn() +
             "\natualização=GitHub thianmatos/KONEX, busca automática 2x/dia e manual no último botão da aba de perfil, janela de atualização com baixar/instalar dentro do app, protótipo em testes longe de pronto" +
+            "\nperfil=nome " + (hasProfileName() ? "configurado pela pessoa" : "pendente; primeiro uso pede o próprio nome, sem nome padrão")
+            + ", foto " + (profilePhoto().isEmpty() ? "sem foto" : "configurada")
+            + "; nome/foto editados gravam com commit síncrono e atualização por cima preserva os dois" +
             "\npermissõesIniciais=" + (prefs.getBoolean("onboardingPermissionsDone", false) ? "onboarding concluído" : "onboarding pendente")
             + "; notificaçõesAndroid=" + (notificationsAllowed() ? "permitidas" : "bloqueadas")
             + "; avisoPermanente=" + backgroundChannelStateText() +

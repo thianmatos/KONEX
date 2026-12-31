@@ -11,7 +11,7 @@ By @thianmatos
 ## Como funciona hoje (em teste)
 
 - **Relay primeiro, direto oportunista:** em redes diferentes, a mensagem cifrada passa por relays públicos e gratuitos (HiveMQ, EMQX, ConnectMQ e Mosquitto) que só repassam o pacote — não leem e não guardam a conversa. Na mesma rede, o direto de aparelho pra aparelho pode assumir.
-- **Sem conta:** ninguém se cadastra. A identidade é a chave gerada no próprio aparelho; se desinstalar ou apagar os dados, a chave muda.
+- **Sem conta:** ninguém se cadastra. Na primeira abertura, cada pessoa adiciona o próprio nome de perfil (não vem nenhum nome preenchido). A identidade é a chave gerada no próprio aparelho; se desinstalar ou apagar os dados, a chave muda.
 - **Mecânica parecida com a do WhatsApp**, pra facilitar a adaptação: tiques de enviada/entregue/visualizado, responder e encaminhar deslizando, reações, editar/apagar, áudio com trava, figurinhas (importa `.webp` e pacotes `.zip`), foto/vídeo/documento, notificações com foto de quem mandou, presença online só com o app aberto.
 - **Atualização pelo GitHub:** o app busca uma versão nova neste repositório 2 vezes ao dia e avisa; também dá pra buscar manualmente no último botão da aba de perfil/configurações. A janela de atualização baixa e instala dentro do próprio app.
 
@@ -25,7 +25,7 @@ By @thianmatos
 
 ## Instalação (teste)
 
-Baixe o APK mais recente em [Releases](https://github.com/thianmatos/KONEX/releases) e instale por cima da versão anterior, sem desinstalar, pra manter identidade, contatos e mensagens. Os dois aparelhos precisam estar na mesma versão pra conversar entre redes diferentes.
+Baixe o APK mais recente em [Releases](https://github.com/thianmatos/KONEX/releases) e instale por cima da versão anterior, sem desinstalar, pra manter identidade, nome e foto de perfil já editados, contatos e mensagens. Os dois aparelhos precisam estar na mesma versão pra conversar entre redes diferentes.
 
 ## Código
 
